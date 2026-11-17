@@ -11,7 +11,15 @@ import os, sys, subprocess
 IN_COLAB = "google.colab" in sys.modules
 if IN_COLAB:
     from google.colab import drive, userdata
-    drive.mount("/content/drive")
+    try:
+        drive.mount("/content/drive")
+        DRIVE_OK = True
+    except Exception as e:
+        DRIVE_OK = False
+        print("WARNING: Google Drive did not connect (", e, ")\\n"
+              "Results will be saved in /content/reports and are LOST when the runtime stops.\\n"
+              "Fix: Runtime > Disconnect and delete runtime, Run all again, and in the popup choose\\n"
+              "your account and tick ALL permissions. Or download /content/reports at the end.")
     if not os.path.exists("/content/repo"):
         url = "{REPO}"
         try:  # private repo: token from the Colab secret GITHUB_TOKEN (key icon in the left bar) ...
@@ -30,7 +38,7 @@ if IN_COLAB:
     subprocess.run([sys.executable, "-m", "pip", "install", "-q", "-e", "/content/repo", "pulp", "shap", "h5py"], check=True)
     sys.path.insert(0, "/content/repo/src")
     DATA = "/content/data"                              # fast local disk (re-downloaded per session)
-    OUT = "/content/drive/MyDrive/windpm/reports"       # results persist in your Drive
+    OUT = "/content/drive/MyDrive/windpm/reports" if DRIVE_OK else "/content/reports"  # Drive = results persist
 else:
     DATA = os.environ.get("WINDPM_DATA", "../data/raw")
     OUT = os.environ.get("WINDPM_OUT", "../reports")
