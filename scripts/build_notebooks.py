@@ -14,11 +14,17 @@ if IN_COLAB:
     drive.mount("/content/drive")
     if not os.path.exists("/content/repo"):
         url = "{REPO}"
-        try:  # private repo: add a Colab secret named GITHUB_TOKEN (key icon in the left bar)
-            url = url.replace("https://", "https://" + userdata.get("GITHUB_TOKEN") + "@")
-        except Exception as e:
-            print("No GITHUB_TOKEN secret, cloning anonymously (works only if the repo is public):", e)
-        subprocess.run(["git", "clone", "-q", url, "/content/repo"], check=True)
+        try:  # private repo: token from the Colab secret GITHUB_TOKEN (key icon in the left bar) ...
+            token = userdata.get("GITHUB_TOKEN")
+        except Exception:
+            from getpass import getpass  # ... or paste it when asked (leave empty if the repo is public)
+            token = getpass("Paste your GitHub token (github_pat_...) and press Enter: ").strip()
+        if token:
+            url = url.replace("https://", "https://" + token + "@")
+        r = subprocess.run(["git", "clone", "-q", url, "/content/repo"], capture_output=True, text=True)
+        if r.returncode != 0:
+            raise RuntimeError("Could not download the code from GitHub. Check that the token is correct, "
+                               "not expired, and has read access to this repo.\\n" + r.stderr.replace(token or "#", "***"))
     else:
         subprocess.run(["git", "-C", "/content/repo", "pull", "-q"], check=True)
     subprocess.run([sys.executable, "-m", "pip", "install", "-q", "-e", "/content/repo", "pulp", "shap", "h5py"], check=True)
