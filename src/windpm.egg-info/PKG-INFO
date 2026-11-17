@@ -1,5 +1,0 @@
-Metadata-Version: 2.4
-Name: windpm
-Version: 0.1.0
-Summary: Deep-learning predictive maintenance for wind turbines
-Requires-Python: >=3.10
