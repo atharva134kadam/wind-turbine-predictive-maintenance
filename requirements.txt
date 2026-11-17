@@ -6,7 +6,7 @@ pyyaml
 matplotlib
 torch
 shap
-pulp
+pulp>=2.7,<4  # PuLP 4 changed the variable API and ships no solver
 sentence-transformers
 faiss-cpu
 streamlit

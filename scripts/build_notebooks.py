@@ -35,7 +35,7 @@ if IN_COLAB:
                                "not expired, and has read access to this repo.\\n" + r.stderr.replace(token or "#", "***"))
     else:
         subprocess.run(["git", "-C", "/content/repo", "pull", "-q"], check=True)
-    subprocess.run([sys.executable, "-m", "pip", "install", "-q", "-e", "/content/repo", "pulp", "shap", "h5py"], check=True)
+    subprocess.run([sys.executable, "-m", "pip", "install", "-q", "-e", "/content/repo", "pulp>=2.7,<4", "shap", "h5py"], check=True)
     sys.path.insert(0, "/content/repo/src")
     DATA = "/content/data"                              # fast local disk (re-downloaded per session)
     OUT = "/content/drive/MyDrive/windpm/reports" if DRIVE_OK else "/content/reports"  # Drive = results persist
