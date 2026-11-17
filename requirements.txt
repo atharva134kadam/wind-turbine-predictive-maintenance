@@ -1,0 +1,15 @@
+numpy
+pandas
+scipy
+scikit-learn
+pyyaml
+matplotlib
+torch
+shap
+pulp
+sentence-transformers
+faiss-cpu
+streamlit
+plotly
+tqdm
+pytest

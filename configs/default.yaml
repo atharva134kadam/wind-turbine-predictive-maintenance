@@ -1,0 +1,33 @@
+paths:
+  raw: data/raw
+  processed: data/processed
+  models: models
+  reports: reports
+seed: 42
+
+scada:
+  farm: A
+  window: 144        # 24 h at 10-min resolution
+  stride: 6
+anomaly:
+  hidden: 64
+  latent: 16
+  epochs: 50
+  lr: 1.0e-3
+  threshold_percentile: 99
+  persistence: 6     # consecutive windows above threshold to raise alarm
+
+vibration:
+  window: 2048
+  overlap: 0.5
+diagnosis:
+  epochs: 40
+  lr: 1.0e-3
+
+rul:
+  quantiles: [0.05, 0.5, 0.95]
+  coverage: 0.90
+
+scheduling:
+  horizon_days: 30
+  crews: 2
