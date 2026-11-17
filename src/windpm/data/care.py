@@ -17,10 +17,12 @@ anomaly leading up to a fault). ``event_info.csv`` says whether the event is an
 """
 from __future__ import annotations
 
+import io
+import shutil
+import urllib.request
 import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
-from urllib.request import urlretrieve
 
 import numpy as np
 import pandas as pd
@@ -31,23 +33,54 @@ META_COLS = {"time_stamp", "asset_id", "id", "train_test", "status_type_id"}
 DEFAULT_NORMAL_STATUS = (0, 2)
 
 
-def download_care(dest: str | Path) -> Path:
-    """Download and extract the CARE zip into ``dest``; return the CARE root folder."""
+class _HttpFile(io.RawIOBase):
+    """Seekable read-only file over HTTP range requests (lets zipfile read single members)."""
+
+    def __init__(self, url: str):
+        head = urllib.request.urlopen(urllib.request.Request(url, method="HEAD"))
+        self.url, self.size, self.pos = head.url, int(head.headers["Content-Length"]), 0
+
+    def seekable(self): return True
+    def readable(self): return True
+    def tell(self): return self.pos
+
+    def seek(self, off, whence=0):
+        self.pos = off if whence == 0 else self.pos + off if whence == 1 else self.size + off
+        return self.pos
+
+    def readinto(self, b):
+        if self.pos >= self.size:
+            return 0
+        end = min(self.pos + len(b), self.size) - 1
+        req = urllib.request.Request(self.url, headers={"Range": f"bytes={self.pos}-{end}"})
+        data = urllib.request.urlopen(req).read()
+        b[:len(data)] = data
+        self.pos += len(data)
+        return len(data)
+
+
+def download_care(dest: str | Path, farms=("A", "B", "C")) -> Path:
+    """Fetch only the requested wind farms from the CARE zip on Zenodo (farm A is ~160 MB
+    instead of the full 5.5 GB). Returns the CARE root folder. Skips files already present."""
     dest = Path(dest)
     root = _find_root(dest)
-    if root is not None:
+    if root is not None and all((root / f"Wind Farm {f}" / "event_info.csv").exists() for f in farms):
         return root
     dest.mkdir(parents=True, exist_ok=True)
-    zpath = dest / "CARE_To_Compare.zip"
-    if not zpath.exists():
-        print(f"Downloading CARE (~5.5 GB) to {zpath} ...")
-        urlretrieve(CARE_URL, zpath)
-    print("Extracting ...")
-    with zipfile.ZipFile(zpath) as z:
-        z.extractall(dest)
+    z = zipfile.ZipFile(io.BufferedReader(_HttpFile(CARE_URL), buffer_size=1 << 20))
+    members = [m for m in z.infolist() if not m.is_dir()
+               and any(f"Wind Farm {f}/" in m.filename for f in farms)]
+    print(f"Downloading {len(members)} files ({sum(m.compress_size for m in members) / 1e6:.0f} MB) ...")
+    for m in members:
+        out = dest / m.filename
+        if out.exists() and out.stat().st_size == m.file_size:
+            continue
+        out.parent.mkdir(parents=True, exist_ok=True)
+        with z.open(m) as src, open(out, "wb") as dst:
+            shutil.copyfileobj(src, dst, 1 << 22)
     root = _find_root(dest)
     if root is None:
-        raise FileNotFoundError(f"Could not find 'Wind Farm A' under {dest} after extracting")
+        raise FileNotFoundError(f"Could not find the CARE farms under {dest}")
     return root
 
 
@@ -76,18 +109,24 @@ class CareFarm:
     root: Path
     farm: str = "A"
     normal_status: tuple = DEFAULT_NORMAL_STATUS
+    ignore_test_status: bool | None = None   # default: True for farm A (its status codes come from the
+                                             # failure logbook and mark the anomaly window itself)
     events: pd.DataFrame = field(init=False)
     features: pd.DataFrame = field(init=False)
 
     def __post_init__(self):
         self.dir = Path(self.root) / f"Wind Farm {self.farm}"
-        self.events = read_csv(self.dir / "event_info.csv")
-        self.events.columns = [c.strip() for c in self.events.columns]
+        if self.ignore_test_status is None:
+            self.ignore_test_status = self.farm.upper() == "A"
+        ev = read_csv(self.dir / "event_info.csv")
+        ev.columns = [c.strip() for c in ev.columns]
+        ev = ev.rename(columns={"asset": "asset_id", "event_description": "description"})
         for c in ("event_start", "event_end"):
-            if c in self.events:
-                self.events[c] = pd.to_datetime(self.events[c], errors="coerce")
+            if c in ev:
+                ev[c] = pd.to_datetime(ev[c], errors="coerce")
+        self.events = ev
         fd = self.dir / "feature_description.csv"
-        self.features = read_csv(fd) if fd.exists() else pd.DataFrame()
+        self.features = read_csv(fd, encoding="latin-1") if fd.exists() else pd.DataFrame()
 
     @property
     def event_ids(self) -> list[int]:
@@ -104,25 +143,37 @@ class CareFarm:
         df["time_stamp"] = pd.to_datetime(df["time_stamp"], errors="coerce")
         return df.sort_values("time_stamp").reset_index(drop=True)
 
+    def _info(self, col: str) -> pd.Series | None:
+        f = self.features
+        if f.empty or "sensor_name" not in f:
+            return None
+        base = col.rsplit("_", 1)[0] if col.rsplit("_", 1)[-1] in {"avg", "min", "max", "std", "sin", "cos"} else col
+        if base.rsplit("_", 1)[-1] in {"avg", "min", "max", "std"}:
+            base = base.rsplit("_", 1)[0]
+        hit = f[f["sensor_name"].astype(str) == base]
+        return None if hit.empty else hit.iloc[0]
+
+    def _flag(self, col: str, name: str) -> bool:
+        i = self._info(col)
+        return i is not None and str(i.get(name, "False")).strip().lower() == "true"
+
+    def is_angle(self, col: str) -> bool:
+        return self._flag(col, "is_angle")
+
+    def is_counter(self, col: str) -> bool:
+        return self._flag(col, "is_counter")
+
     def feature_columns(self, df: pd.DataFrame, only_avg: bool = True) -> list[str]:
         cols = [c for c in df.columns if c not in META_COLS and pd.api.types.is_numeric_dtype(df[c])]
         if only_avg:
             avg = [c for c in cols if c.endswith("_avg")]
             cols = avg or cols
-        return cols
+        return [c for c in cols if not self.is_counter(c)]
 
     def describe(self, col: str) -> str:
         """Human-readable name of a sensor column, if feature_description.csv has it."""
-        f = self.features
-        if f.empty:
-            return col
-        base = col.rsplit("_", 1)[0] if col.rsplit("_", 1)[-1] in {"avg", "min", "max", "std"} else col
-        name_col = next((c for c in f.columns if "name" in c.lower()), f.columns[0])
-        desc_col = next((c for c in f.columns if "desc" in c.lower()), None)
-        hit = f[f[name_col].astype(str) == base]
-        if hit.empty or desc_col is None:
-            return col
-        return f"{col} ({hit.iloc[0][desc_col]})"
+        i = self._info(col)
+        return col if i is None or "description" not in i else f"{col} ({i['description']})"
 
 
 @dataclass
@@ -132,7 +183,7 @@ class PreparedEvent:
     time: np.ndarray          # timestamps of the prediction part
     X_train: np.ndarray       # scaled normal training rows (T_train, F)
     X_test: np.ndarray        # scaled prediction rows (T_test, F)
-    normal_test: np.ndarray   # bool, status says normal operation (T_test,)
+    normal_test: np.ndarray   # bool, status counts as normal operation for evaluation (T_test,)
     y_test: np.ndarray        # bool, ground-truth anomaly label per timestamp (T_test,)
     event_start: pd.Timestamp | None
     event_end: pd.Timestamp | None
@@ -140,13 +191,26 @@ class PreparedEvent:
 
 
 def prepare_event(farm: CareFarm, event_id: int, columns: list[str] | None = None,
-                  clip: float = 10.0) -> PreparedEvent:
+                  clip: float = 10.0, min_std_frac: float = 0.01) -> PreparedEvent:
     """Clean + scale one event. The scaler is fit on that turbine's normal training rows,
-    so one shared model can be trained across turbines of the same farm."""
+    so one shared model can be trained across turbines of the same farm.
+
+    * angle sensors (pitch, wind/nacelle direction) become sin/cos pairs, so 359 deg -> 0 deg is not a jump
+    * the std used for scaling is floored at ``min_std_frac`` of the feature's typical magnitude, so
+      near-constant signals (grid frequency ~50 Hz, phase voltages) cannot dominate the error
+    """
     df = farm.load_event(event_id)
-    cols = columns or farm.feature_columns(df)
-    df[cols] = df[cols].astype("float32")
-    df[cols] = df[cols].interpolate(limit=6, limit_direction="both").ffill().bfill().fillna(0.0)
+    raw = columns or farm.feature_columns(df)
+    df[raw] = df[raw].astype("float32")
+    df[raw] = df[raw].interpolate(limit=6, limit_direction="both").ffill().bfill().fillna(0.0)
+    cols = []
+    for c in raw:
+        if farm.is_angle(c):
+            r = np.deg2rad(df[c].to_numpy())
+            df[c + "_sin"], df[c + "_cos"] = np.sin(r).astype("float32"), np.cos(r).astype("float32")
+            cols += [c + "_sin", c + "_cos"]
+        else:
+            cols.append(c)
 
     is_train = df["train_test"].astype(str).str.lower().eq("train")
     status_ok = df["status_type_id"].isin(farm.normal_status)
@@ -154,7 +218,9 @@ def prepare_event(farm: CareFarm, event_id: int, columns: list[str] | None = Non
     test = df[~is_train]
 
     mu = train[cols].mean()
-    sd = train[cols].std().replace(0, 1.0).fillna(1.0)
+    sd = train[cols].std().fillna(0.0)
+    floor = (train[cols].abs().quantile(0.5).clip(lower=1e-3) * min_std_frac)
+    sd = np.maximum(sd, floor).replace(0, 1.0)
     scale = lambda d: np.clip(((d[cols] - mu) / sd).to_numpy(np.float32), -clip, clip)
 
     row = farm.event_row(event_id)
@@ -163,11 +229,12 @@ def prepare_event(farm: CareFarm, event_id: int, columns: list[str] | None = Non
     y = np.zeros(len(test), dtype=bool)
     if anomaly and pd.notna(row.get("event_start")) and pd.notna(row.get("event_end")):
         y = (t >= np.datetime64(row["event_start"])) & (t <= np.datetime64(row["event_end"]))
+    normal = (np.ones(len(test), bool) if farm.ignore_test_status
+              else test["status_type_id"].isin(farm.normal_status).to_numpy())
 
     return PreparedEvent(
         event_id=event_id, is_anomaly=anomaly, time=t,
-        X_train=scale(train), X_test=scale(test),
-        normal_test=test["status_type_id"].isin(farm.normal_status).to_numpy(),
+        X_train=scale(train), X_test=scale(test), normal_test=normal,
         y_test=y, event_start=row.get("event_start"), event_end=row.get("event_end"),
         columns=cols,
     )

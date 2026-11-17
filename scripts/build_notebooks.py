@@ -56,7 +56,7 @@ event by reconstruction error, applies a percentile threshold + persistence rule
 evaluates with CARE-style metrics. Baselines: dense autoencoder, Isolation Forest.
 SHAP then ranks the sensors behind each detected anomaly.
 
-**Run:** Runtime → Change runtime type → GPU, then Runtime → Run all. First run downloads ~5.5 GB.""",
+**Run:** Runtime → Change runtime type → GPU, then Runtime → Run all. Downloads only the chosen wind farm (~160 MB for farm A).""",
     SETUP,
     '''import json, time
 import numpy as np, pandas as pd, matplotlib.pyplot as plt, torch
@@ -64,75 +64,68 @@ from sklearn.ensemble import IsolationForest
 from windpm.data.care import CareFarm, download_care, prepare_event, sliding_windows, common_columns
 from windpm.anomaly.lstm_ae import (LSTMAutoencoder, DenseAutoencoder, train_autoencoder,
                                     score_series, save, device)
-from windpm.anomaly import evaluate as ev
+from windpm.anomaly.pipeline import run_events, train_part, val_part
 from windpm.explain.shap_explain import anomaly_shap
 print("device:", device())
 
-FARM = "A"              # A (86 sensors), B, or C (largest)
-WINDOW = 72             # 12 h of 10-min data
-STRIDE = 12             # training window stride (2 h)
-MAX_WIN_PER_EVENT = 3000
-EPOCHS = 2 if FAST else 30
-PERCENTILE = 99.5       # threshold = this percentile of validation (normal) scores
+FARM = "A"              # A (~50 sensor features after angle encoding), B, or C (largest)
+WINDOW = 36             # 6 h of 10-min data
+STRIDE = 6              # training window stride (1 h)
+MAX_WIN_PER_EVENT = 1500
+EPOCHS = 2 if FAST else 25
+# Scoring settings (tuned on Farm A, see src/windpm/anomaly/pipeline.py)
+PERCENTILE = 95         # per-turbine threshold = 95th percentile of its normal (validation) scores
 PERSIST = 6             # alarm only after 6 consecutive exceedances (1 h)
+SMOOTH = 36             # 6 h rolling mean of the score
+TOP_K = 3               # score = mean of the 3 worst sensors (each relative to its normal error level)
 CRIT_THRESHOLD = 10 if FAST else 72   # CARE criticality threshold (event-level detection)
 SEED = 42
 np.random.seed(SEED); torch.manual_seed(SEED)''',
     "md:## 1. Data",
-    '''root = download_care(f"{DATA}/care")
+    '''root = download_care(f"{DATA}/care", farms=(FARM,))   # pulls only this farm's files (~160 MB for A)
 farm = CareFarm(root, FARM)
 print(len(farm.event_ids), "events in farm", FARM)
 farm.events''',
-    '''cols = common_columns(farm, farm.event_ids)
-print(len(cols), "sensor features used")
+    '''raw_cols = common_columns(farm, farm.event_ids)
 events = {}
 for e in farm.event_ids:
-    p = events[e] = prepare_event(farm, e, cols)
+    p = events[e] = prepare_event(farm, e, raw_cols)
     print(f"event {e:3d}  {'ANOMALY' if p.is_anomaly else 'normal '}  train {p.X_train.shape}  test {p.X_test.shape}")
-split = lambda p: int(len(p.X_train) * 0.9)   # last 10% of each turbine's normal history = validation''',
+cols = p.columns
+F = len(cols)
+print(F, "model features (angles encoded as sin/cos, counters dropped)")''',
     "md:## 2. Train models",
     '''rng = np.random.default_rng(SEED)
-W_tr = np.concatenate([sliding_windows(p.X_train[:split(p)], WINDOW, STRIDE, MAX_WIN_PER_EVENT, rng) for p in events.values()])
-W_va = np.concatenate([sliding_windows(p.X_train[split(p):], WINDOW, STRIDE, MAX_WIN_PER_EVENT // 5, rng) for p in events.values()])
+W_tr = np.concatenate([sliding_windows(train_part(p), WINDOW, STRIDE, MAX_WIN_PER_EVENT, rng) for p in events.values()])
+W_va = np.concatenate([sliding_windows(val_part(p), WINDOW, STRIDE, MAX_WIN_PER_EVENT // 5, rng) for p in events.values()])
 print("train windows", W_tr.shape, "val windows", W_va.shape)
 
-F = len(cols)
-init = dict(n_features=F, hidden=128, latent=32)
+init = dict(n_features=F, hidden=64, latent=16)
 lstm = LSTMAutoencoder(**init)
 t0 = time.time()
-hist = train_autoencoder(lstm, W_tr, W_va, epochs=EPOCHS, lr=1e-3, batch_size=256, patience=5)
+hist = train_autoencoder(lstm, W_tr, W_va, epochs=EPOCHS, lr=1e-3, batch_size=256, patience=4)
 print(f"LSTM-AE trained in {time.time()-t0:.0f}s")
 save(lstm, f"{OUT}/lstm_ae_farm{FARM}.pt", init=init, columns=cols, window=WINDOW)
 plt.plot(hist["train"], label="train"); plt.plot(hist["val"], label="val"); plt.yscale("log"); plt.legend(); plt.title("LSTM-AE loss"); plt.show()''',
     '''# Baselines
-rows_tr = np.concatenate([p.X_train[:split(p)] for p in events.values()])
-rows_va = np.concatenate([p.X_train[split(p):] for p in events.values()])
+rows_tr = np.concatenate([train_part(p) for p in events.values()])
+rows_va = np.concatenate([val_part(p) for p in events.values()])
 dense = DenseAutoencoder(F, 64, 16)
-train_autoencoder(dense, rows_tr, rows_va, epochs=EPOCHS, batch_size=1024, verbose=False)
+train_autoencoder(dense, rows_tr, rows_va, epochs=max(2, EPOCHS // 2), batch_size=2048, verbose=False)
 sub = rng.choice(len(rows_tr), min(100_000, len(rows_tr)), replace=False)
 iso = IsolationForest(n_estimators=200, random_state=SEED, n_jobs=-1).fit(rows_tr[sub])
 print("baselines trained")''',
     "md:## 3. Evaluate",
-    '''scorers = {
-    "LSTM-AE": lambda X: score_series(lstm, X, WINDOW),
-    "Dense-AE": lambda X: score_series(dense, X, WINDOW),
-    "IsolationForest": lambda X: -iso.decision_function(X),
+    '''feature_scorers = {   # each returns a reconstruction error per sensor (Isolation Forest: one column)
+    "LSTM-AE": lambda X: score_series(lstm, X, WINDOW, per_feature=True),
+    "Dense-AE": lambda X: score_series(dense, X, 1, per_feature=True),
+    "IsolationForest": lambda X: (-iso.decision_function(X) + 1)[:, None],
 }
-summary, per_event, scores = {}, {}, {}
-for name, f in scorers.items():
-    val = np.concatenate([f(p.X_train[split(p):])[WINDOW:] for p in events.values()])
-    thr = ev.threshold_from_normal(val, PERCENTILE)
-    res, rows = [], []
-    for e, p in events.items():
-        s = f(p.X_test)
-        pred = ev.persistence(s > thr, PERSIST)
-        res.append(ev.evaluate_event(e, p.is_anomaly, p.time, pred, p.y_test, p.normal_test,
-                                     p.event_start, p.event_end, CRIT_THRESHOLD))
-        rows.append(pd.DataFrame({"event_id": e, "time": p.time, "score": s, "threshold": thr, "pred": pred,
-                                  "y": p.y_test, "normal": p.normal_test, "is_anomaly": p.is_anomaly}))
-    summary[name] = ev.summarize(res)
-    per_event[name] = pd.DataFrame([r.__dict__ for r in res])
-    scores[name] = pd.concat(rows)
+summary, per_event, scores, refs = {}, {}, {}, {}
+for name, f in feature_scorers.items():
+    summary[name], per_event[name], scores[name], refs[name] = run_events(
+        events, f, warmup=WINDOW, percentile=PERCENTILE, persist=PERSIST, smooth=SMOOTH,
+        top_k=TOP_K, crit_threshold=CRIT_THRESHOLD)
 results = pd.DataFrame(summary)
 results''',
     '''results.to_csv(f"{OUT}/anomaly_metrics_farm{FARM}.csv")
@@ -142,17 +135,17 @@ meta = pd.DataFrame([{"event_id": e, "is_anomaly": p.is_anomaly, "event_start": 
                       "event_end": p.event_end, "asset_id": farm.event_row(e).get("asset_id"),
                       "description": farm.event_row(e).get("description")} for e, p in events.items()])
 meta.to_csv(f"{OUT}/events_farm{FARM}.csv", index=False)
-per_event["LSTM-AE"]''',
+per_event["LSTM-AE"].merge(meta[["event_id", "description"]], on="event_id")''',
     '''# Anomaly score vs threshold for anomaly events (shaded = labelled anomaly window)
 S = scores["LSTM-AE"]
 an_ids = [e for e, p in events.items() if p.is_anomaly][:6]
 fig, axes = plt.subplots(len(an_ids), 1, figsize=(12, 2.6 * len(an_ids)), squeeze=False)
 for ax, e in zip(axes[:, 0], an_ids):
     d = S[S.event_id == e]
-    ax.plot(d.time, d.score, lw=0.7, label="reconstruction error")
+    ax.plot(d.time, d.score, lw=0.7, label="anomaly score")
     ax.axhline(d.threshold.iloc[0], color="r", ls="--", lw=1, label="threshold")
     ax.fill_between(d.time, 0, d.score.max(), where=d.y, color="orange", alpha=0.2, label="anomaly window")
-    ax.set_yscale("log"); ax.set_title(f"Event {e}: {str(farm.event_row(e).get('description',''))[:80]}", fontsize=9)
+    ax.set_title(f"Event {e}: {str(farm.event_row(e).get('description',''))[:80]}", fontsize=9)
 axes[0, 0].legend(fontsize=8); plt.tight_layout()
 plt.savefig(f"{OUT}/figures/anomaly_scores_farm{FARM}.png", dpi=150); plt.show()''',
     "md:## 4. SHAP: which sensors drive each detected anomaly",
@@ -166,11 +159,11 @@ for e, p in events.items():
         continue
     top = d.loc[cand].nlargest(3, "score").index           # 3 most anomalous timestamps in the event window
     W = np.stack([p.X_test[i - WINDOW + 1:i + 1] for i in top])
-    sv = anomaly_shap(lstm, W, nsamples=2 * F + 200).mean(0)
+    sv = anomaly_shap(lstm, W, nsamples=2 * F + 200, ref=refs["LSTM-AE"][e], top_k=TOP_K).mean(0)
     for rank, j in enumerate(np.argsort(-sv)[:5]):
         rows.append({"event_id": e, "rank": rank + 1, "sensor": cols[j], "description": farm.describe(cols[j]),
                      "shap": float(sv[j]), "event_description": farm.event_row(e).get("description")})
-    print(f"event {e}: top sensors", [cols[j] for j in np.argsort(-sv)[:5]])
+    print(f"event {e} ({farm.event_row(e).get('description')}): top sensors", [farm.describe(cols[j]) for j in np.argsort(-sv)[:3]])
 shap_df = pd.DataFrame(rows)
 shap_df.to_csv(f"{OUT}/shap_top_sensors_farm{FARM}.csv", index=False)
 shap_df''',

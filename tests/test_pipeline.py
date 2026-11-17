@@ -41,7 +41,7 @@ def test_care_anomaly_pipeline(care_root):
     from windpm.data.care import CareFarm, download_care, prepare_event, sliding_windows
     from windpm.explain.shap_explain import anomaly_shap, top_features
 
-    root = download_care(care_root)  # finds existing folder, no download
+    root = download_care(care_root, farms=("A",))  # finds existing folder, no download
     farm = CareFarm(root, "A")
     assert farm.event_ids == [0, 1, 2]
     preps = [prepare_event(farm, e) for e in farm.event_ids]
