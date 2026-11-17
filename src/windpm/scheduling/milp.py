@@ -73,6 +73,36 @@ def schedule(turbines: pd.DataFrame, wind_forecast: np.ndarray, costs: Costs = C
     return plan, pulp.value(prob.objective)
 
 
+def realized_cost(maint_day: dict, true_rul_h: dict, wind_forecast: np.ndarray, costs: Costs = Costs()) -> dict:
+    """Cost of a plan given what actually happened.
+    maint_day: turbine -> day maintained (None = not maintained in the horizon).
+    true_rul_h: turbine -> true hours until failure (np.inf if it does not fail).
+    A turbine fails if its failure comes before its maintenance day."""
+    D = len(wind_forecast)
+    cf = np.clip((wind_forecast - 3) / (12 - 3), 0, 1) ** 3
+    daily_mwh = costs.rated_mw * 24 * cf
+    fail_cost = costs.failure + costs.failure_downtime_days * daily_mwh.mean() * costs.energy_price
+    tot = {"total": 0.0, "failures": 0, "preventive_visits": 0, "unneeded_visits": 0}
+    for t, rul in true_rul_h.items():
+        d = maint_day.get(t)
+        fails_first = rul < D * 24 and (d is None or rul < d * 24)
+        if fails_first:
+            tot["total"] += fail_cost; tot["failures"] += 1
+        elif d is not None:
+            tot["total"] += costs.preventive + daily_mwh[d] * costs.downtime_days * costs.energy_price
+            tot["preventive_visits"] += 1
+            tot["unneeded_visits"] += int(not np.isfinite(rul))
+    return tot
+
+
+def fixed_plan(turbines: list, wind_forecast: np.ndarray, start_day: int, crews_per_day: int = 2,
+               wind_limit: float = 12.0) -> dict:
+    """Non-predictive plan: visit every turbine in order from start_day (same crews/weather limits)."""
+    slots = [d for d in range(start_day, len(wind_forecast)) if wind_forecast[d] <= wind_limit
+             for _ in range(crews_per_day)]
+    return {t: (slots[i] if i < len(slots) else None) for i, t in enumerate(turbines)}
+
+
 def baseline_costs(turbines: pd.DataFrame, wind_forecast: np.ndarray, costs: Costs = Costs(),
                    start_day: int | None = None, crews_per_day: int = 2, wind_limit: float = 12.0) -> float:
     """Same cost model, non-predictive policies.

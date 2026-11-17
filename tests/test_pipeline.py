@@ -119,3 +119,27 @@ def test_rul_schedule_rag():
     r = Retriever(load_chunks())
     wo = work_order("T1", "bearing_inner", ["sensor_2_avg"], (24, 100, 300), r)
     assert "URGENT" in wo and "gearbox_bearing.md" in wo
+
+
+def test_alarm_rul_and_realized_cost():
+    from windpm.rul.alarm import AlarmRUL, first_alarm_times, loo_evaluate
+    from windpm.scheduling.milp import fixed_plan, realized_cost
+
+    t = pd.date_range("2023-01-01", periods=200, freq="10min")
+    scores = pd.concat([pd.DataFrame({"event_id": e, "time": t, "pred": np.arange(200) >= start,
+                                      "normal": True}) for e, start in [(1, 50), (2, 80), (3, 500), (4, 20)]])
+    events = pd.DataFrame({"event_id": [1, 2, 3, 4], "is_anomaly": [True, True, False, True],
+                           "event_end": [t[-1]] * 4})
+    al = first_alarm_times(scores, events, crit_threshold=10)
+    assert al.set_index("event_id").alarm_time.isna().to_dict() == {1: False, 2: False, 3: True, 4: False}
+    assert al.lead_h.notna().sum() == 3
+    out, met = loo_evaluate(al)
+    assert len(out) == 3 and 0 <= met["PI_coverage"] <= 1
+    lo, md, hi = AlarmRUL().fit(np.array([10.0, 20.0, 30.0])).predict(5.0)
+    assert lo <= md <= hi and md == 15.0
+
+    wind = np.full(10, 6.0)
+    plan = fixed_plan(["A", "B"], wind, 0, crews_per_day=1)
+    assert plan == {"A": 0, "B": 1}
+    c = realized_cost({"A": 0}, {"A": 100.0, "B": 30.0, "C": np.inf}, wind)
+    assert c["failures"] == 1 and c["preventive_visits"] == 1 and c["unneeded_visits"] == 0

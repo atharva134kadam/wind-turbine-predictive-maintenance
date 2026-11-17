@@ -264,32 +264,39 @@ plt.tight_layout(); plt.savefig(f"{OUT}/figures/diagnosis_channel_shap.png", dpi
 ]
 
 NB3 = [
-    """md:# 03 · RUL with conformal intervals, maintenance scheduling, maintenance assistant
+    """md:# 03 · RUL, maintenance scheduling, maintenance assistant
 
 Uses the outputs of notebook 01 (saved in your Drive). Run 01 first.
 
-1. Health indicator = smoothed anomaly score / threshold.
-2. RUL (hours to fault, capped at 30 days) predicted with quantile gradient boosting +
-   conformalized quantile regression → 90% interval. Evaluated with grouped cross-validation
-   (test events never seen in training).
-3. MILP scheduler picks maintenance days from the RUL intervals and a wind forecast;
-   compared with run-to-failure and fixed-day maintenance.
-4. Retrieval-augmented work orders from the knowledge base + SHAP sensors.""",
+1. **Baseline: health-indicator regression.** Smoothed anomaly score → RUL with quantile
+   gradient boosting + conformalized quantile regression (90% interval), grouped CV by event.
+2. **Alarm-gated RUL (used for decisions).** A turbine gets an RUL estimate only after the
+   detector's event-level alarm fires; RUL = typical alarm-to-failure lead time (from other
+   faults, leave-one-event-out) minus time since the alarm, with a conformal 90% interval.
+3. **MILP scheduling, judged on what actually happened.** At random decision times the MILP
+   plans visits from the alarm-gated RUL; plans are scored with the *true* failure times
+   (missed failure = corrective cost, visit to a healthy turbine = wasted preventive cost)
+   and compared with run-to-failure and fixed-schedule maintenance.
+4. Retrieval-augmented work orders for the turbines the plan visits.""",
     SETUP,
     '''import numpy as np, pandas as pd, matplotlib.pyplot as plt
 from sklearn.model_selection import GroupKFold
 from windpm.rul.cqr import CQR, health_indicator, hi_features, rul_targets, rul_metrics
-from windpm.scheduling.milp import schedule, baseline_costs, Costs
+from windpm.rul.alarm import AlarmRUL, first_alarm_times, loo_evaluate
+from windpm.scheduling.milp import schedule, realized_cost, fixed_plan, Costs
 from windpm.rag.assistant import Retriever, load_chunks, work_order
 
 FARM = "A"
 CAP_H = 720          # RUL capped at 30 days
 ALPHA = 0.10         # 90% prediction interval
+CRIT_THRESHOLD = 72  # same event-level alarm rule as notebook 01
+HORIZON = 30         # planning horizon (days)
+N_SCENARIOS = 30     # random decision times for the scheduling comparison
 SEED = 42
 S = pd.read_csv(f"{OUT}/anomaly_scores_farm{FARM}.csv.gz", parse_dates=["time"])
 meta = pd.read_csv(f"{OUT}/events_farm{FARM}.csv", parse_dates=["event_start", "event_end"])
 print(S.shape, meta.is_anomaly.value_counts().to_dict())''',
-    "md:## 1. Health indicator and RUL dataset",
+    "md:## 1. Baseline: RUL by health-indicator regression (CQR)",
     '''parts = []
 for _, m in meta.iterrows():
     d = S[S.event_id == m.event_id].sort_values("time")
@@ -300,64 +307,110 @@ for _, m in meta.iterrows():
     parts.append(f)
 D = pd.concat(parts).dropna(subset=["rul_h"]).reset_index(drop=True)
 FEATS = [c for c in D.columns if c not in ("rul_h", "event_id", "time", "is_anomaly")]
-print(D.shape, "rows from", D.event_id.nunique(), "events")''',
-    '''# Grouped CV: every event is predicted by a model that never saw it
 preds = np.zeros((len(D), 3))
-gkf = GroupKFold(n_splits=min(5, D.event_id.nunique()))
-for k, (tr, te) in enumerate(gkf.split(D, groups=D.event_id)):
+for k, (tr, te) in enumerate(GroupKFold(n_splits=min(5, D.event_id.nunique())).split(D, groups=D.event_id)):
     ev_tr = D.event_id.iloc[tr].unique()
-    rng = np.random.default_rng(SEED + k)
-    cal_ev = rng.choice(ev_tr, max(1, len(ev_tr) // 4), replace=False)
+    cal_ev = np.random.default_rng(SEED + k).choice(ev_tr, max(1, len(ev_tr) // 4), replace=False)
     fit_m = ~D.event_id.iloc[tr].isin(cal_ev).to_numpy()
-    tr_fit, tr_cal = tr[fit_m], tr[~fit_m]
-    m = CQR(alpha=ALPHA, cap_h=CAP_H).fit(D.loc[tr_fit, FEATS], D.rul_h.iloc[tr_fit], D.loc[tr_cal, FEATS], D.rul_h.iloc[tr_cal])
+    m = CQR(alpha=ALPHA, cap_h=CAP_H).fit(D.loc[tr[fit_m], FEATS], D.rul_h.iloc[tr[fit_m]],
+                                          D.loc[tr[~fit_m], FEATS], D.rul_h.iloc[tr[~fit_m]])
     preds[te] = np.column_stack(m.predict(D.loc[te, FEATS]))
 D[["rul_lo", "rul_med", "rul_hi"]] = preds
 an = D[D.is_anomaly]
-rul_res = pd.DataFrame({"all events": rul_metrics(D.rul_h.values, *preds.T),
+hi_sep = D.groupby("is_anomaly")["hi"].mean().rename({False: "normal events", True: "anomaly events"})
+print("Mean health indicator:", hi_sep.round(2).to_dict())
+print("-> if these are similar, the indicator cannot separate failing from healthy turbines")
+cqr_res = pd.DataFrame({"all events": rul_metrics(D.rul_h.values, *preds.T),
                         "anomaly events": rul_metrics(an.rul_h.values, an.rul_lo.values, an.rul_med.values, an.rul_hi.values)}).round(3)
-rul_res.to_csv(f"{OUT}/rul_metrics_farm{FARM}.csv"); D.to_csv(f"{OUT}/rul_predictions_farm{FARM}.csv.gz", index=False)
-rul_res''',
-    '''ids = an.event_id.unique()[:4]
-fig, axes = plt.subplots(len(ids), 1, figsize=(11, 2.6 * len(ids)), squeeze=False)
-for ax, e in zip(axes[:, 0], ids):
-    d = D[D.event_id == e]
-    ax.plot(d.time, d.rul_h, "k", lw=1, label="true RUL")
-    ax.plot(d.time, d.rul_med, lw=1, label="median")
-    ax.fill_between(d.time, d.rul_lo, d.rul_hi, alpha=0.3, label="90% PI")
-    ax.set_ylabel("hours"); ax.set_title(f"Event {e}", fontsize=9)
-axes[0, 0].legend(fontsize=8); plt.tight_layout()
-plt.savefig(f"{OUT}/figures/rul_farm{FARM}.png", dpi=150); plt.show()''',
-    "md:## 2. Maintenance scheduling (MILP)",
-    '''# Snapshot: for each event take the RUL interval at a random point in its prediction period
-rng = np.random.default_rng(SEED)
-snap = D.groupby("event_id").sample(1, random_state=SEED).reset_index(drop=True)
-turbines = pd.DataFrame({"turbine": "E" + snap.event_id.astype(str), "rul_lo_h": snap.rul_lo,
-                         "rul_med_h": snap.rul_med, "rul_hi_h": snap.rul_hi, "true_rul_h": snap.rul_h})
-wind = np.clip(rng.weibull(2.0, 30) * 8.5, 0, 25)   # synthetic 30-day wind forecast (Weibull k=2, ~7.5 m/s mean)
-costs = Costs()
-plan, opt_cost = schedule(turbines, wind, costs, crews_per_day=2)
-cmp = pd.Series({"MILP (predictive)": opt_cost,
-                 "Run-to-failure": baseline_costs(turbines, wind, costs, None),
-                 "Fixed: start day 15": baseline_costs(turbines, wind, costs, 15, crews_per_day=2),
-                 "Fixed: start day 0": baseline_costs(turbines, wind, costs, 0, crews_per_day=2)}).round(0)
-cmp.to_csv(f"{OUT}/schedule_costs_farm{FARM}.csv"); plan.to_csv(f"{OUT}/schedule_plan_farm{FARM}.csv", index=False)
-print("Expected cost (EUR):"); print(cmp)
-plan''',
-    "md:## 3. Maintenance assistant (retrieval-augmented work orders)",
+D.to_csv(f"{OUT}/rul_predictions_farm{FARM}.csv.gz", index=False)
+cqr_res''',
+    "md:## 2. Alarm-gated RUL (conformal, leave-one-event-out)",
+    '''alarms = first_alarm_times(S, meta, CRIT_THRESHOLD)
+loo, alarm_res = loo_evaluate(alarms, ALPHA)
+print("Event-level alarms:", alarms.assign(alarmed=alarms.alarm_time.notna()).groupby("is_anomaly").alarmed.agg(["sum", "count"]).to_dict("index"))
+rul_table = pd.concat({"HI regression (CQR), anomaly events": cqr_res["anomaly events"],
+                       "Alarm-gated (conformal), detected faults": pd.Series(alarm_res)}, axis=1)
+rul_table.to_csv(f"{OUT}/rul_metrics_farm{FARM}.csv")
+display(loo.round(1))
+rul_table''',
+    '''if len(loo):
+    o = loo.sort_values("true_lead_h").reset_index(drop=True)
+    x = np.arange(len(o))
+    plt.figure(figsize=(8, 3.5))
+    plt.errorbar(x, o.pred_med, yerr=[o.pred_med - o.pred_lo, o.pred_hi - o.pred_med], fmt="o", capsize=4, label="predicted (90% interval)")
+    plt.scatter(x, o.true_lead_h, color="k", marker="x", zorder=3, label="true time to failure")
+    plt.xticks(x, [f"E{e}" for e in o.event_id]); plt.ylabel("hours from alarm to failure"); plt.legend(fontsize=8)
+    plt.title("Alarm-gated RUL at the moment of the alarm (leave-one-event-out)")
+    plt.tight_layout(); plt.savefig(f"{OUT}/figures/rul_farm{FARM}.png", dpi=150); plt.show()''',
+    "md:## 3. Maintenance scheduling, scored on what actually happened",
+    '''costs = Costs()
+spans = S.groupby("event_id").time.agg(["min", "max"])
+
+def run_scenarios(fleet_failing=None, seed=SEED):
+    """fleet_failing=None: all 22 CARE turbines (12 failing, benchmark is failure-enriched).
+    fleet_failing=(1, 2): realistic fleet = all healthy turbines + 1-2 randomly chosen failing ones."""
+    rng = np.random.default_rng(seed)
+    rows, example = [], None
+    healthy, failing = alarms[~alarms.is_anomaly], alarms[alarms.is_anomaly]
+    for sc in range(N_SCENARIOS):
+        wind = np.clip(rng.weibull(2.0, HORIZON) * 8.5, 0, 25)        # synthetic wind forecast (Weibull k=2)
+        fleet = alarms if fleet_failing is None else pd.concat(
+            [healthy, failing.sample(int(rng.integers(fleet_failing[0], fleet_failing[1] + 1)), random_state=int(rng.integers(1e9)))])
+        turb, true_rul = [], {}
+        for _, a in fleet.iterrows():
+            t0, t1 = spans.loc[a.event_id]
+            now = t0 + (t1 - t0) * rng.uniform(0, 0.9)                 # decision time inside the prediction period
+            name = f"E{a.event_id}"
+            true_rul[name] = (a.event_end - now).total_seconds() / 3600 if a.is_anomaly else np.inf
+            if pd.notna(a.alarm_time) and a.alarm_time <= now:         # alarm active: RUL from the other faults
+                others = alarms[alarms.event_id != a.event_id].lead_h.dropna().to_numpy()
+                lo, md, hi = AlarmRUL(ALPHA).fit(others).predict((now - a.alarm_time).total_seconds() / 3600)
+            else:                                                      # no alarm: treated as healthy
+                lo, md, hi = 10 * CAP_H, 20 * CAP_H, 30 * CAP_H
+            turb.append({"turbine": name, "rul_lo_h": lo, "rul_med_h": md, "rul_hi_h": hi})
+        turb = pd.DataFrame(turb)
+        plan, _ = schedule(turb, wind, costs, crews_per_day=2)
+        milp_days = {r.turbine: (None if pd.isna(r.day) else int(r.day)) for r in plan.itertuples()}
+        names = list(turb.turbine)
+        policies = {"MILP (alarm-gated RUL)": milp_days, "Run-to-failure": {},
+                    "Fixed: all turbines from day 0": fixed_plan(names, wind, 0),
+                    "Fixed: all turbines from day 15": fixed_plan(names, wind, 15)}
+        for pol, days in policies.items():
+            rows.append({"scenario": sc, "policy": pol, **realized_cost(days, true_rul, wind, costs)})
+        if example is None and len(plan) and plan.day.notna().any():
+            example = (plan.merge(turb, on="turbine"), true_rul)
+    res = pd.DataFrame(rows)
+    return res.groupby("policy")[["total", "failures", "preventive_visits", "unneeded_visits"]].mean().round(1), example
+
+sched_bench, example = run_scenarios(None)
+sched_real, _ = run_scenarios((1, 2))
+sched = pd.concat({"CARE benchmark fleet (12/22 failing)": sched_bench,
+                   "Realistic fleet (1-2 failing + 10 healthy)": sched_real}, axis=1)
+sched.to_csv(f"{OUT}/schedule_costs_farm{FARM}.csv")
+if example is not None:
+    example[0].assign(true_rul_h=lambda d: d.turbine.map(example[1]).round(0)).to_csv(f"{OUT}/schedule_plan_farm{FARM}.csv", index=False)
+print(f"Average realised cost per 30-day horizon over {N_SCENARIOS} scenarios (EUR) and counts per scenario:")
+sched''',
+    '''sched.xs("total", axis=1, level=1).plot.barh(figsize=(8, 3.5), title="Average realised cost per 30-day horizon (EUR)")
+plt.tight_layout(); plt.savefig(f"{OUT}/figures/schedule_costs_farm{FARM}.png", dpi=150); plt.show()
+example[0] if example is not None else "no example plan with visits"''',
+    "md:## 4. Maintenance assistant (retrieval-augmented work orders)",
     '''retriever = Retriever(load_chunks())
 try:
     shap_df = pd.read_csv(f"{OUT}/shap_top_sensors_farm{FARM}.csv")
 except FileNotFoundError:
-    shap_df = pd.DataFrame(columns=["event_id", "description"])
+    shap_df = pd.DataFrame(columns=["event_id", "rank", "description"])
+plan_ex = example[0] if example is not None else pd.DataFrame(columns=["turbine", "day"])
+visits = plan_ex[plan_ex.day.notna()]
+if visits.empty:
+    print("The example plan schedules no visits (no active alarms at that decision time).")
 orders = []
-for _, r in plan.head(5).iterrows():
+for _, r in visits.iterrows():
     e = int(r.turbine[1:])
     sensors = shap_df[shap_df.event_id == e].sort_values("rank")["description"].head(3).tolist()
-    t = turbines[turbines.turbine == r.turbine].iloc[0]
-    wo = work_order(r.turbine, None, sensors, (t.rul_lo_h, t.rul_med_h, t.rul_hi_h), retriever)
+    wo = work_order(r.turbine, None, sensors, (r.rul_lo_h, r.rul_med_h, r.rul_hi_h), retriever)
     orders.append(wo); print(wo, "\\n" + "-" * 80)
-open(f"{OUT}/work_orders_farm{FARM}.txt", "w").write("\\n\\n".join(orders))''',
+open(f"{OUT}/work_orders_farm{FARM}.txt", "w").write("\\n\\n".join(orders) or "No visits scheduled in the example scenario.")''',
 ]
 
 
