@@ -145,7 +145,9 @@ def inspect_mat(path: str | Path) -> None:
 def load_mat(path: str | Path, channels: list[str] | None = None,
              min_len: int = 10_000) -> tuple[np.ndarray, list[str]]:
     """Return (signals[C, T], channel_names). Without ``channels`` every 1-D numeric
-    signal of the most common long length is used (assumed to be the sensor channels)."""
+    signal of the most common long length is used (assumed to be the sensor channels).
+    Named ``channels`` with different sampling rates are resampled (anti-aliased) to the
+    length of the shortest one."""
     vars_ = {k: np.squeeze(v) for k, v in _read_mat(Path(path)).items()}
     sigs = {}
     for k, v in vars_.items():
@@ -167,7 +169,16 @@ def load_mat(path: str | Path, channels: list[str] | None = None,
         common = max(set(lengths), key=lengths.count)
         names = [k for k, v in sigs.items() if len(v) == common]
     T = min(len(sigs[n]) for n in names)
-    return np.stack([sigs[n][:T].astype(np.float32) for n in names]), names
+    out = []
+    for n in names:  # sensors are logged at different rates: resample all to the slowest selected one
+        v = sigs[n]
+        if len(v) != T:
+            from fractions import Fraction
+            from scipy.signal import resample_poly
+            r = Fraction(T, len(v)).limit_denominator(1000)
+            v = resample_poly(v.astype(np.float64), r.numerator, r.denominator)
+        out.append(v[:T].astype(np.float32))
+    return np.stack(out), names
 
 
 def list_recordings(root: str | Path) -> list[tuple[Path, str]]:

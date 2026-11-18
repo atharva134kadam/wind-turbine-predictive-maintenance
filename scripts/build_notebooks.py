@@ -191,7 +191,7 @@ Bearing; 6 recordings per fault folder, ~4.5 GB, read straight out of the Zenodo
 unsupervised convolutional autoencoder + logistic regression on its latent features.
 
 **Run:** GPU runtime, then Run all. Check the output of the *inspect* cell: if the
-auto-detected channels look wrong, set `CHANNELS` to the right variable names and re-run.""",
+channels look wrong, set `CHANNELS` to the right variable names and re-run.""",
     SETUP,
     '''import json, time
 import numpy as np, pandas as pd, matplotlib.pyplot as plt, torch
@@ -209,7 +209,11 @@ WINDOW = 512 if FAST else 2048
 OVERLAP = 0.5
 MAX_WIN_PER_FILE = 40 if FAST else 300
 DECIMATE = 1             # set e.g. 4 if the sampling rate is very high and windows cover too little time
-CHANNELS = None          # None = auto-detect; or a list of names printed by the inspect cell
+# Vibration channels in the LBF .mat files (seen with inspect_mat). They are logged at different rates:
+# tower bot_*/top_* ~3 kHz, nacelle Nacl_* 12.5x and bearing brng_* 25x faster. All are resampled to the
+# tower rate. tach (rotor speed), anemometers and temperatures are left out so the model cannot
+# recognise a fault from the operating condition instead of the vibration. None = auto-detect.
+CHANNELS = [f"{s}_{a}" for s in ("brng_f", "brng_r", "Nacl", "bot_f", "bot_r", "top_l", "top_r") for a in "xyz"]
 EPOCHS = 2 if FAST else 30
 SEED = 42
 np.random.seed(SEED); torch.manual_seed(SEED)''',
@@ -221,7 +225,7 @@ recs = list_recordings(lbf_root)
 print(pd.Series([lab for _, lab in recs]).value_counts())
 inspect_mat(recs[0][0])
 sig, ch = load_mat(recs[0][0], CHANNELS)
-print("auto-selected channels:", ch, "| samples per recording:", sig.shape[1])''',
+print("channels:", ch, "| samples per recording:", sig.shape[1])''',
     '''X, y, groups, classes, ch_names = build_dataset(lbf_root, WINDOW, OVERLAP, MAX_WIN_PER_FILE, DECIMATE, CHANNELS, SEED)
 tr, te = file_split(groups, y, test_frac=0.25, seed=SEED)
 fi, va = file_split(groups[tr], y[tr], test_frac=0.2, seed=SEED + 1)   # validation recordings for epoch selection
