@@ -6,39 +6,51 @@ import nbformat as nbf
 ROOT = Path(__file__).resolve().parents[1]
 REPO = "https://github.com/atharva134kadam/wind-turbine-predictive-maintenance.git"
 
-SETUP = f'''# --- Setup: works in Google Colab (Runtime > Change runtime type > GPU) and locally ---
+SETUP = f'''# --- Setup: works in Google Colab, Kaggle (Settings > Internet ON, Accelerator GPU) and locally ---
 import os, sys, subprocess
 IN_COLAB = "google.colab" in sys.modules
+IN_KAGGLE = os.path.exists("/kaggle/working")
+DRIVE_OK = False
 if IN_COLAB:
-    from google.colab import drive, userdata
+    from google.colab import drive
     try:
         drive.mount("/content/drive")
         DRIVE_OK = True
     except Exception as e:
-        DRIVE_OK = False
         print("WARNING: Google Drive did not connect (", e, ")\\n"
               "Results will be saved in /content/reports and are LOST when the runtime stops.\\n"
               "Fix: Runtime > Disconnect and delete runtime, Run all again, and in the popup choose\\n"
               "your account and tick ALL permissions. Or download /content/reports at the end.")
-    if not os.path.exists("/content/repo"):
+if IN_COLAB or IN_KAGGLE:
+    BASE = "/content" if IN_COLAB else "/kaggle"
+    REPO_DIR = f"{{BASE}}/repo" if IN_COLAB else "/kaggle/working/repo"
+    if not os.path.exists(REPO_DIR):
         url = "{REPO}"
-        try:  # private repo: token from the Colab secret GITHUB_TOKEN (key icon in the left bar) ...
-            token = userdata.get("GITHUB_TOKEN")
+        try:  # private repo: token from the GITHUB_TOKEN secret (Colab: key icon; Kaggle: Add-ons > Secrets) ...
+            if IN_COLAB:
+                from google.colab import userdata
+                token = userdata.get("GITHUB_TOKEN")
+            else:
+                from kaggle_secrets import UserSecretsClient
+                token = UserSecretsClient().get_secret("GITHUB_TOKEN")
         except Exception:
             from getpass import getpass  # ... or paste it when asked (leave empty if the repo is public)
             token = getpass("Paste your GitHub token (github_pat_...) and press Enter: ").strip()
         if token:
             url = url.replace("https://", "https://" + token + "@")
-        r = subprocess.run(["git", "clone", "-q", url, "/content/repo"], capture_output=True, text=True)
+        r = subprocess.run(["git", "clone", "-q", url, REPO_DIR], capture_output=True, text=True)
         if r.returncode != 0:
             raise RuntimeError("Could not download the code from GitHub. Check that the token is correct, "
                                "not expired, and has read access to this repo.\\n" + r.stderr.replace(token or "#", "***"))
     else:
-        subprocess.run(["git", "-C", "/content/repo", "pull", "-q"], check=True)
-    subprocess.run([sys.executable, "-m", "pip", "install", "-q", "-e", "/content/repo", "pulp>=2.7,<4", "shap", "h5py"], check=True)
-    sys.path.insert(0, "/content/repo/src")
-    DATA = "/content/data"                              # fast local disk (re-downloaded per session)
-    OUT = "/content/drive/MyDrive/windpm/reports" if DRIVE_OK else "/content/reports"  # Drive = results persist
+        subprocess.run(["git", "-C", REPO_DIR, "pull", "-q"], check=True)
+    subprocess.run([sys.executable, "-m", "pip", "install", "-q", "-e", REPO_DIR, "pulp>=2.7,<4", "shap", "h5py"], check=True)
+    sys.path.insert(0, f"{{REPO_DIR}}/src")
+    DATA = "/content/data" if IN_COLAB else "/kaggle/tmp/data"   # fast local disk (re-downloaded per session)
+    if DRIVE_OK:
+        OUT = "/content/drive/MyDrive/windpm/reports"            # Drive = results persist
+    else:                                                        # Kaggle: Output tab / Colab: download at the end
+        OUT = "/content/reports" if IN_COLAB else "/kaggle/working/reports"
 else:
     DATA = os.environ.get("WINDPM_DATA", "../data/raw")
     OUT = os.environ.get("WINDPM_OUT", "../reports")
@@ -204,17 +216,20 @@ from windpm.anomaly.lstm_ae import device
 print("device:", device())
 
 ZIPS = DEFAULT_ZIPS      # add "Imbalance_Low.zip", "Aerodynamic_5_Degrees.zip", ... if time allows
-FILES_PER_FOLDER = 2 if FAST else 6   # recordings per fault folder (each is 90-220 MB); None = all (~10 GB)
+FILES_PER_FOLDER = 2 if FAST else (5 if ON_CPU else 6)  # recordings per fault folder (each is 90-220 MB); None = all (~10 GB)
+ON_CPU = device().type == "cpu"   # no GPU (e.g. Colab GPU quota used up): smaller settings, ~40 min total
+if ON_CPU and not FAST:
+    print("No GPU: using CPU-friendly settings (fewer windows and epochs).")
 WINDOW = 512 if FAST else 2048
 OVERLAP = 0.5
-MAX_WIN_PER_FILE = 40 if FAST else 300
+MAX_WIN_PER_FILE = 40 if FAST else (120 if ON_CPU else 300)
 DECIMATE = 1             # set e.g. 4 if the sampling rate is very high and windows cover too little time
 # Vibration channels in the LBF .mat files (seen with inspect_mat). They are logged at different rates:
 # tower bot_*/top_* ~3 kHz, nacelle Nacl_* 12.5x and bearing brng_* 25x faster. All are resampled to the
 # tower rate. tach (rotor speed), anemometers and temperatures are left out so the model cannot
 # recognise a fault from the operating condition instead of the vibration. None = auto-detect.
 CHANNELS = [f"{s}_{a}" for s in ("brng_f", "brng_r", "Nacl", "bot_f", "bot_r", "top_l", "top_r") for a in "xyz"]
-EPOCHS = 2 if FAST else 30
+EPOCHS = 2 if FAST else (12 if ON_CPU else 30)
 SEED = 42
 np.random.seed(SEED); torch.manual_seed(SEED)''',
     "md:## 1. Data",
