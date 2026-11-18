@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import zipfile
 from pathlib import Path
-from urllib.request import urlretrieve
 
 import numpy as np
 
@@ -33,22 +32,43 @@ LBF_ZIPS = {
 DEFAULT_ZIPS = ["Healthy.zip", "Imbalance_High.zip", "Aerodynamic_15_Degrees.zip", "Bearing.zip"]
 
 
-def download_lbf(dest: str | Path, zips=DEFAULT_ZIPS, delete_zip: bool = True) -> Path:
+def download_lbf(dest: str | Path, zips=DEFAULT_ZIPS, max_files_per_folder: int | None = None) -> Path:
+    """Fetch LBF recordings from Zenodo without downloading whole zips.
+
+    Members are read straight out of the remote zip with HTTP range requests and saved
+    under ``dest/<zip name>/...`` (so the class can be read from the path). With
+    ``max_files_per_folder`` only that many recordings per fault folder are fetched,
+    evenly spread over the recording dates. Files the labeller skips are not downloaded.
+    Files already present are kept."""
+    import io
+    import shutil
+    from windpm.data.care import _HttpFile
     dest = Path(dest)
     dest.mkdir(parents=True, exist_ok=True)
     for name in zips:
-        folder = dest / name.removesuffix(".zip")
-        if folder.exists() and any(folder.rglob("*.mat")):
-            continue
-        zpath = dest / name
-        if not zpath.exists():
-            print(f"Downloading {name} ({LBF_ZIPS.get(name, '?')}) ...")
-            urlretrieve(LBF_URL.format(name=name), zpath)
-        print(f"Extracting {name} ...")
-        with zipfile.ZipFile(zpath) as z:
-            z.extractall(dest)
-        if delete_zip:
-            zpath.unlink()
+        base = dest / name.removesuffix(".zip")
+        z = zipfile.ZipFile(io.BufferedReader(_HttpFile(LBF_URL.format(name=name)), buffer_size=4 << 20))
+        folders: dict[str, list] = {}
+        for m in z.infolist():
+            if m.filename.endswith(".mat") and label_from_path(base.name + "/" + m.filename) is not None:
+                folders.setdefault(m.filename.rsplit("/", 1)[0], []).append(m)
+        todo = []
+        for ms in folders.values():
+            ms = sorted(ms, key=lambda m: m.filename)
+            if max_files_per_folder and len(ms) > max_files_per_folder:
+                idx = np.linspace(0, len(ms) - 1, max_files_per_folder).round().astype(int)
+                ms = [ms[i] for i in idx]
+            todo += ms
+        print(f"{name}: {len(todo)} recordings ({sum(m.compress_size for m in todo) / 1e9:.2f} GB)")
+        for m in todo:
+            out = base / m.filename
+            if out.exists() and out.stat().st_size == m.file_size:
+                continue
+            out.parent.mkdir(parents=True, exist_ok=True)
+            tmp = out.with_suffix(".part")
+            with z.open(m) as src, open(tmp, "wb") as dst:
+                shutil.copyfileobj(src, dst, 4 << 20)
+            tmp.rename(out)
     return dest
 
 
@@ -60,10 +80,10 @@ def label_from_path(path: str | Path) -> str | None:
         return "healthy"
     if any(p.startswith("aerodynamic") for p in parts):
         return "aero_imbalance"
-    if any(p.startswith("imbalance") for p in parts):
-        return "mass_imbalance"
     if name.startswith("innerrace_massimbalance"):
         return None  # combined fault; excluded by default
+    if any(p.startswith("imbalance") for p in parts) or name.startswith("massimbalance"):
+        return "mass_imbalance"
     if name.startswith("innerrace"):
         return "bearing_inner"
     if name.startswith("outterrace") or name.startswith("outerrace"):

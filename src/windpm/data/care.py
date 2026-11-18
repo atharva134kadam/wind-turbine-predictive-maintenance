@@ -17,7 +17,9 @@ anomaly leading up to a fault). ``event_info.csv`` says whether the event is an
 """
 from __future__ import annotations
 
+import http.client
 import io
+import time
 import shutil
 import urllib.request
 import zipfile
@@ -53,7 +55,18 @@ class _HttpFile(io.RawIOBase):
             return 0
         end = min(self.pos + len(b), self.size) - 1
         req = urllib.request.Request(self.url, headers={"Range": f"bytes={self.pos}-{end}"})
-        data = urllib.request.urlopen(req).read()
+        for attempt in range(8):  # Zenodo connections sometimes drop mid-transfer: retry, keep partial data
+            try:
+                data = urllib.request.urlopen(req, timeout=60).read()
+            except http.client.IncompleteRead as e:
+                data = e.partial
+            except (OSError, http.client.HTTPException):
+                if attempt == 7:
+                    raise
+                time.sleep(2 ** min(attempt, 5))
+                continue
+            if data:
+                break
         b[:len(data)] = data
         self.pos += len(data)
         return len(data)

@@ -186,7 +186,7 @@ NB2 = [
     """md:# 02 · Vibration fault diagnosis: 1D CNN vs. autoencoder (Fraunhofer LBF)
 
 Downloads a subset of the LBF dataset (Healthy, Imbalance_High, Aerodynamic_15_Degrees,
-Bearing; ~10 GB), cuts recordings into overlapping windows, splits **by recording**
+Bearing; 6 recordings per fault folder, ~4.5 GB, read straight out of the Zenodo zips), cuts recordings into overlapping windows, splits **by recording**
 (no window from a test file is seen in training), and compares a supervised 1D CNN with an
 unsupervised convolutional autoencoder + logistic regression on its latent features.
 
@@ -204,6 +204,7 @@ from windpm.anomaly.lstm_ae import device
 print("device:", device())
 
 ZIPS = DEFAULT_ZIPS      # add "Imbalance_Low.zip", "Aerodynamic_5_Degrees.zip", ... if time allows
+FILES_PER_FOLDER = 2 if FAST else 6   # recordings per fault folder (each is 90-220 MB); None = all (~10 GB)
 WINDOW = 512 if FAST else 2048
 OVERLAP = 0.5
 MAX_WIN_PER_FILE = 40 if FAST else 300
@@ -213,7 +214,9 @@ EPOCHS = 2 if FAST else 30
 SEED = 42
 np.random.seed(SEED); torch.manual_seed(SEED)''',
     "md:## 1. Data",
-    '''lbf_root = download_lbf(f"{DATA}/lbf", ZIPS)
+    '''t0 = time.time()
+lbf_root = download_lbf(f"{DATA}/lbf", ZIPS, FILES_PER_FOLDER)
+print(f"download took {(time.time() - t0) / 60:.1f} min")
 recs = list_recordings(lbf_root)
 print(pd.Series([lab for _, lab in recs]).value_counts())
 inspect_mat(recs[0][0])
@@ -221,13 +224,16 @@ sig, ch = load_mat(recs[0][0], CHANNELS)
 print("auto-selected channels:", ch, "| samples per recording:", sig.shape[1])''',
     '''X, y, groups, classes, ch_names = build_dataset(lbf_root, WINDOW, OVERLAP, MAX_WIN_PER_FILE, DECIMATE, CHANNELS, SEED)
 tr, te = file_split(groups, y, test_frac=0.25, seed=SEED)
-Xtr, Xte = dm.normalize_windows(X[tr], X[te])
-ytr, yte = y[tr], y[te]
-print("classes:", classes, "| train", Xtr.shape, "test", Xte.shape)
+fi, va = file_split(groups[tr], y[tr], test_frac=0.2, seed=SEED + 1)   # validation recordings for epoch selection
+va, tr = tr[va], tr[fi]
+Xtr, Xva, Xte = dm.normalize_windows(X[tr], X[va], X[te])
+ytr, yva, yte = y[tr], y[va], y[te]
+print("classes:", classes, "| train", Xtr.shape, "val", Xva.shape, "test", Xte.shape)
+print("test recordings per class:", pd.Series(y[te]).map(dict(enumerate(classes))).groupby(groups[te]).first().value_counts().to_dict())
 del X''',
     "md:## 2. 1D CNN",
     '''t0 = time.time()
-cnn = dm.train_classifier(dm.CNN1D(Xtr.shape[1], len(classes)), Xtr, ytr, Xte, yte, epochs=EPOCHS, lr=1e-3)
+cnn = dm.train_classifier(dm.CNN1D(Xtr.shape[1], len(classes)), Xtr, ytr, Xva, yva, epochs=EPOCHS, lr=1e-3)
 print(f"trained in {time.time()-t0:.0f}s")
 cnn_rep = dm.classification_report_dict(yte, dm.predict(cnn, Xte), classes)
 torch.save(cnn.state_dict(), f"{OUT}/cnn1d_lbf.pt")
