@@ -216,10 +216,10 @@ from windpm.anomaly.lstm_ae import device
 print("device:", device())
 
 ZIPS = DEFAULT_ZIPS      # add "Imbalance_Low.zip", "Aerodynamic_5_Degrees.zip", ... if time allows
-FILES_PER_FOLDER = 2 if FAST else (5 if ON_CPU else 6)  # recordings per fault folder (each is 90-220 MB); None = all (~10 GB)
 ON_CPU = device().type == "cpu"   # no GPU (e.g. Colab GPU quota used up): smaller settings, ~40 min total
 if ON_CPU and not FAST:
     print("No GPU: using CPU-friendly settings (fewer windows and epochs).")
+FILES_PER_FOLDER = 2 if FAST else (5 if ON_CPU else 6)  # recordings per fault folder (each is 90-220 MB); None = all (~10 GB)
 WINDOW = 512 if FAST else 2048
 OVERLAP = 0.5
 MAX_WIN_PER_FILE = 40 if FAST else (120 if ON_CPU else 300)
