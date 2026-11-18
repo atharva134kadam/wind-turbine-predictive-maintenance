@@ -1,13 +1,15 @@
-"""Streamlit dashboard over the notebook outputs.
+"""Streamlit dashboard over the notebook outputs (notebooks 01, 02, 03).
 
-Run locally after copying the Drive folder ``MyDrive/windpm/reports`` into ./reports:
+Download the Drive folder ``MyDrive/windpm/reports`` into ./reports, then:
     streamlit run src/windpm/dashboard/app.py -- --reports reports
 """
 import argparse
 import json
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
+import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 
@@ -16,81 +18,233 @@ ap.add_argument("--reports", default="reports")
 ap.add_argument("--farm", default="A")
 args, _ = ap.parse_known_args()
 R, FARM = Path(args.reports), args.farm
-
-
-def load(name, **kw):
-    p = R / name
-    return pd.read_csv(p, **kw) if p.exists() else None
-
+CRIT_THRESHOLD = 72  # event-level alarm rule used in notebooks 01 and 03
 
 st.set_page_config(page_title="Wind Turbine PdM", layout="wide")
-st.title("Wind turbine predictive maintenance")
+
+
+@st.cache_data
+def load(name, **kw):
+    p = R / name
+    if not p.exists():
+        return None
+    return json.loads(p.read_text()) if p.suffix == ".json" else pd.read_csv(p, **kw)
+
+
+@st.cache_data
+def alarm_table(scores, events):
+    from windpm.rul.alarm import first_alarm_times, loo_evaluate
+    alarms = first_alarm_times(scores, events, CRIT_THRESHOLD)
+    loo, _ = loo_evaluate(alarms, 0.10)
+    return alarms, loo
+
+
+def fmt_eur(x):
+    return f"€{x / 1e6:.2f}M" if x >= 1e6 else f"€{x / 1e3:.0f}k"
+
 
 scores = load(f"anomaly_scores_farm{FARM}.csv.gz", parse_dates=["time"])
-events = load(f"events_farm{FARM}.csv")
-rul = load(f"rul_predictions_farm{FARM}.csv.gz", parse_dates=["time"])
+events = load(f"events_farm{FARM}.csv", parse_dates=["event_start", "event_end"])
+am = load(f"anomaly_metrics_farm{FARM}.csv", index_col=0)
+per_event = load(f"anomaly_per_event_farm{FARM}.csv")
 shap_df = load(f"shap_top_sensors_farm{FARM}.csv")
-if scores is None:
-    st.error(f"No results in {R.resolve()}. Run notebook 01 and copy the reports folder here.")
+diag = load("diagnosis_report.json")
+diag_m = load("diagnosis_metrics.csv", index_col=0)
+ch_shap = load("diagnosis_channel_shap.csv", index_col=0)
+rul = load(f"rul_predictions_farm{FARM}.csv.gz", parse_dates=["time"])
+rul_m = load(f"rul_metrics_farm{FARM}.csv", index_col=0)
+costs = load(f"schedule_costs_farm{FARM}.csv", header=[0, 1], index_col=0)
+plan = load(f"schedule_plan_farm{FARM}.csv")
+wo_path = R / f"work_orders_farm{FARM}.txt"
+
+st.title("Wind turbine predictive maintenance")
+st.caption(f"CARE to Compare wind farm {FARM} (SCADA) · Fraunhofer LBF test rig (vibration) · results folder: {R}")
+if scores is None and diag is None:
+    st.error(f"No results in {R.resolve()}. Download your Drive folder windpm/reports here.")
     st.stop()
 
-tab1, tab2, tab3, tab4 = st.tabs(["Anomaly detection", "Fault diagnosis", "RUL & schedule", "Work orders"])
+tabs = st.tabs(["Overview", "Anomaly detection", "Fault diagnosis", "Remaining useful life",
+                "Maintenance scheduling", "Work orders"])
 
-with tab1:
-    m = load(f"anomaly_metrics_farm{FARM}.csv", index_col=0)
-    if m is not None:
-        st.subheader("Model comparison"); st.dataframe(m)
-    ev_ids = sorted(scores.event_id.unique())
-    label = {r.event_id: f"{r.event_id} · {'ANOMALY' if r.is_anomaly else 'normal'} · {str(r.description)[:60]}"
-             for r in events.itertuples()} if events is not None else {}
-    e = st.selectbox("Event / turbine", ev_ids, format_func=lambda x: label.get(x, str(x)))
-    d = scores[scores.event_id == e]
-    fig = go.Figure()
-    fig.add_scatter(x=d.time, y=d.score, name="anomaly score", line=dict(width=1))
-    fig.add_hline(y=d.threshold.iloc[0], line_dash="dash", line_color="red", annotation_text="threshold")
-    if d.y.any():
-        fig.add_vrect(x0=d.time[d.y].min(), x1=d.time[d.y].max(), fillcolor="orange", opacity=0.15, line_width=0)
-    alarms = d[d.pred]
-    fig.add_scatter(x=alarms.time, y=alarms.score, mode="markers", name="alarm", marker=dict(size=4, color="red"))
-    fig.update_yaxes(type="log"); fig.update_layout(height=380, margin=dict(t=20))
-    st.plotly_chart(fig, width="stretch")
-    if shap_df is not None and (shap_df.event_id == e).any():
-        st.subheader("Top contributing sensors (SHAP)")
-        st.bar_chart(shap_df[shap_df.event_id == e].set_index("description")["shap"])
+# ---------------------------------------------------------------- overview
+with tabs[0]:
+    c = st.columns(4)
+    if am is not None:
+        best = am.loc["CARE_score_approx"].astype(float).idxmax()
+        lstm = am["LSTM-AE"] if "LSTM-AE" in am else am[best]
+        c[0].metric("Anomaly detection · CARE score (LSTM-AE)", f"{float(lstm['CARE_score_approx']):.2f}",
+                    help=f"Best model: {best} ({float(am.loc['CARE_score_approx', best]):.2f}). CARE score is an approximation of the benchmark metric.")
+    if per_event is not None:
+        a = per_event[per_event.is_anomaly]; n = per_event[~per_event.is_anomaly]
+        c[1].metric("Faults detected · false alarms", f"{int(a.detected.sum())}/{len(a)} · {int(n.detected.sum())}/{len(n)}",
+                    help=f"Median warning before failure: {a.lead_time_h.median():.0f} h")
+    if diag is not None:
+        c[2].metric("Fault diagnosis · 1D CNN macro-F1", f"{diag['cnn']['macro_F1']:.2f}",
+                    delta=f"{diag['cnn']['macro_F1'] - diag['ae']['macro_F1']:+.2f} vs autoencoder")
+    if costs is not None:
+        fleet = [f for f in costs.columns.levels[0] if f.startswith("Realistic")]
+        if fleet:
+            t = costs[fleet[0]]["total"]
+            milp = t[[i for i in t.index if i.startswith("MILP")][0]]
+            r2f = t.get("Run-to-failure", np.nan)
+            c[3].metric("Scheduling · cost per 30 days (realistic fleet)", fmt_eur(milp),
+                        delta=f"{(milp - r2f) / r2f:+.0%} vs run-to-failure", delta_color="inverse")
+    st.markdown("""
+| Module | Data | Method | Output |
+|---|---|---|---|
+| Anomaly detection | CARE SCADA, farm A (22 events: 12 faults, 10 normal) | LSTM autoencoder, per-sensor normalised error, persistence + criticality alarm | anomaly score, alarms, lead time |
+| Explanation | same | Kernel SHAP on the anomaly score | top sensors per fault |
+| Fault diagnosis | LBF vibration test rig, 6 classes, 21 accelerometers | 1D CNN vs conv. autoencoder + logistic regression, split by recording | fault class |
+| Remaining useful life | anomaly scores | alarm-gated lead time + conformal 90 % interval (baseline: health-indicator CQR) | RUL with interval |
+| Scheduling | RUL + synthetic wind forecast | MILP (crews, weather windows), scored on true failure times | maintenance plan, cost |
+| Work orders | knowledge base | TF-IDF retrieval | work orders |
+""")
+    st.info("Caveats: the CARE score is our approximation of the benchmark metric; fault diagnosis is tested on one "
+            "held-out recording per class and was trained on CPU with reduced settings; costs and wind forecast are assumed.")
 
-with tab2:
-    dm = load("diagnosis_metrics.csv", index_col=0)
-    if dm is None:
-        st.info("Run notebook 02 for fault-diagnosis results.")
+# ---------------------------------------------------------------- anomaly detection
+with tabs[1]:
+    if scores is None:
+        st.info("Run notebook 01.")
     else:
-        st.dataframe(dm)
-        rep = json.loads((R / "diagnosis_report.json").read_text())
-        st.caption(f"Classes: {', '.join(rep['classes'])} · channels: {', '.join(rep['channels'])}")
-        img = R / "figures" / "diagnosis_confusion.png"
-        if img.exists():
-            st.image(str(img))
-
-with tab3:
-    rm = load(f"rul_metrics_farm{FARM}.csv", index_col=0)
-    if rm is not None:
-        st.dataframe(rm)
-    if rul is not None:
-        e2 = st.selectbox("Event", sorted(rul.event_id.unique()), key="rul")
-        d = rul[rul.event_id == e2]
+        if am is not None:
+            st.subheader("Model comparison")
+            def _fmt(v):
+                try:
+                    return f"{float(v):.3f}"
+                except (TypeError, ValueError):
+                    return str(v)
+            st.dataframe(am.map(_fmt), width="stretch")
+        if per_event is not None and events is not None:
+            st.subheader("Per event (LSTM-AE)")
+            pe = per_event.merge(events[["event_id", "asset_id", "description"]], on="event_id", how="left")
+            pe["result"] = np.select([pe.is_anomaly & pe.detected, pe.is_anomaly, pe.detected],
+                                     ["detected", "missed", "false alarm"], "ok")
+            st.dataframe(pe[["event_id", "asset_id", "description", "result", "max_criticality", "lead_time_h", "earliness"]]
+                         .round(2), width="stretch", hide_index=True)
+        ev_ids = sorted(scores.event_id.unique())
+        label = {r.event_id: f"{r.event_id} · {'FAULT' if r.is_anomaly else 'normal'} · {r.description if isinstance(r.description, str) else ''}"
+                 for r in events.itertuples()} if events is not None else {}
+        e = st.selectbox("Event", ev_ids, format_func=lambda x: label.get(x, str(x)))
+        d = scores[scores.event_id == e]
         fig = go.Figure()
-        fig.add_scatter(x=d.time, y=d.rul_hi, line=dict(width=0), showlegend=False)
-        fig.add_scatter(x=d.time, y=d.rul_lo, fill="tonexty", line=dict(width=0), name="90% interval")
-        fig.add_scatter(x=d.time, y=d.rul_med, name="predicted RUL")
-        fig.add_scatter(x=d.time, y=d.rul_h, name="true RUL", line=dict(color="black"))
-        fig.update_layout(height=350, yaxis_title="hours", margin=dict(t=20))
+        fig.add_scatter(x=d.time, y=d.score, name="anomaly score", line=dict(width=1))
+        fig.add_hline(y=d.threshold.iloc[0], line_dash="dash", line_color="red", annotation_text="threshold")
+        if d.y.any():
+            fig.add_vrect(x0=d.time[d.y].min(), x1=d.time[d.y].max(), fillcolor="orange", opacity=0.15,
+                          line_width=0, annotation_text="labelled fault period")
+        al = d[d.pred]
+        fig.add_scatter(x=al.time, y=al.score, mode="markers", name="above threshold", marker=dict(size=3, color="red"))
+        fig.update_yaxes(type="log", title="score"); fig.update_layout(height=380, margin=dict(t=20))
         st.plotly_chart(fig, width="stretch")
-    c1, c2 = st.columns(2)
-    plan, cost = load(f"schedule_plan_farm{FARM}.csv"), load(f"schedule_costs_farm{FARM}.csv", index_col=0)
-    if plan is not None:
-        c1.subheader("Maintenance plan (MILP)"); c1.dataframe(plan)
-    if cost is not None:
-        c2.subheader("Expected cost (EUR)"); c2.bar_chart(cost.iloc[:, 0])
+        if shap_df is not None and (shap_df.event_id == e).any():
+            st.subheader("Top contributing sensors (SHAP)")
+            s = shap_df[shap_df.event_id == e].sort_values("shap")
+            st.plotly_chart(px.bar(s, x="shap", y="description", orientation="h", height=260)
+                            .update_layout(margin=dict(t=10), yaxis_title=None), width="stretch")
 
-with tab4:
-    wo = R / f"work_orders_farm{FARM}.txt"
-    st.text(wo.read_text() if wo.exists() else "Run notebook 03 to generate work orders.")
+# ---------------------------------------------------------------- fault diagnosis
+with tabs[2]:
+    if diag is None:
+        st.info("Run notebook 02.")
+    else:
+        classes = diag["classes"]
+        c1, c2 = st.columns(2)
+        c1.metric("1D CNN", f"accuracy {diag['cnn']['accuracy']:.2f} · macro-F1 {diag['cnn']['macro_F1']:.2f}")
+        c2.metric("Autoencoder + logistic regression", f"accuracy {diag['ae']['accuracy']:.2f} · macro-F1 {diag['ae']['macro_F1']:.2f}")
+        rec = pd.DataFrame({"1D CNN": diag["cnn"]["recall_per_class"], "AE + LogReg": diag["ae"]["recall_per_class"]})
+        st.subheader("Recall per fault class")
+        st.plotly_chart(px.bar(rec.reset_index(names="class").melt("class", var_name="model", value_name="recall"),
+                               x="class", y="recall", color="model", barmode="group", height=320, range_y=[0, 1])
+                        .update_layout(margin=dict(t=10)), width="stretch")
+        st.subheader("Confusion matrices (rows = true class, columns = predicted)")
+        cols = st.columns(2)
+        for col, (name, key) in zip(cols, [("1D CNN", "cnn"), ("AE + LogReg", "ae")]):
+            cm = np.array(diag[key]["confusion_matrix"])
+            col.plotly_chart(px.imshow(cm, x=classes, y=classes, text_auto=True, color_continuous_scale="Blues",
+                                       title=name, height=420).update_layout(coloraxis_showscale=False, margin=dict(t=40)),
+                             width="stretch")
+        if ch_shap is not None:
+            st.subheader("Which vibration channels the CNN relies on (mean |SHAP|, normalised per class)")
+            st.plotly_chart(px.imshow(ch_shap / ch_shap.sum(), aspect="auto", color_continuous_scale="Viridis", height=520)
+                            .update_layout(margin=dict(t=10)), width="stretch")
+            st.caption("brng = bearing housing, Nacl = nacelle, bot/top = tower bottom/top accelerometers; x/y/z = axis.")
+        st.caption(f"Channels: {', '.join(diag['channels'])}")
+
+# ---------------------------------------------------------------- RUL
+with tabs[3]:
+    if rul_m is not None:
+        st.subheader("RUL accuracy")
+        st.dataframe(rul_m, width="stretch")
+        st.caption("Alarm-gated RUL is used for decisions: an estimate exists only once the detector has raised an alarm; "
+                   "it is the typical alarm-to-failure lead time of the other faults (leave-one-event-out) with a conformal 90 % interval.")
+    if scores is not None and events is not None:
+        alarms, loo = alarm_table(scores, events)
+        if len(loo):
+            o = loo.sort_values("true_lead_h").reset_index(drop=True)
+            o["event"] = "E" + o.event_id.astype(str)
+            fig = go.Figure()
+            fig.add_scatter(x=o.event, y=o.pred_med, mode="markers", name="predicted (90% interval)",
+                            error_y=dict(type="data", symmetric=False, array=o.pred_hi - o.pred_med,
+                                         arrayminus=o.pred_med - o.pred_lo))
+            fig.add_scatter(x=o.event, y=o.true_lead_h, mode="markers", name="true time to failure",
+                            marker=dict(symbol="x", size=11, color="black"))
+            fig.update_layout(height=340, yaxis_title="hours from alarm to failure", margin=dict(t=20))
+            st.subheader("Alarm-gated RUL at the moment of the alarm (detected faults)")
+            st.plotly_chart(fig, width="stretch")
+    if rul is not None:
+        with st.expander("Baseline: health-indicator regression (CQR) per event"):
+            e2 = st.selectbox("Event", sorted(rul.event_id.unique()), key="rul")
+            d = rul[rul.event_id == e2]
+            fig = go.Figure()
+            fig.add_scatter(x=d.time, y=d.rul_hi, line=dict(width=0), showlegend=False)
+            fig.add_scatter(x=d.time, y=d.rul_lo, fill="tonexty", line=dict(width=0), name="90% interval")
+            fig.add_scatter(x=d.time, y=d.rul_med, name="predicted RUL")
+            fig.add_scatter(x=d.time, y=d.rul_h, name="true RUL (capped 720 h)", line=dict(color="black"))
+            fig.update_layout(height=330, yaxis_title="hours", margin=dict(t=20))
+            st.plotly_chart(fig, width="stretch")
+            st.caption("The health indicator separates healthy and failing turbines too weakly for direct regression "
+                       "(intervals cover most of the 30-day range), which is why the alarm-gated estimate is used.")
+
+# ---------------------------------------------------------------- scheduling
+with tabs[4]:
+    if costs is None:
+        st.info("Run notebook 03.")
+    else:
+        st.subheader("Average realised cost per 30-day horizon (30 random scenarios)")
+        long = costs.stack(level=0, future_stack=True)
+        long.index.names = ["policy", "fleet"]
+        long = long.reset_index()
+        st.plotly_chart(px.bar(long, x="total", y="policy", color="policy", facet_col="fleet", orientation="h",
+                               height=330, text=long.total.map(fmt_eur))
+                        .update_layout(showlegend=False, margin=dict(t=40), yaxis_title=None)
+                        .update_xaxes(matches=None, title="EUR")
+                        .for_each_annotation(lambda a: a.update(text=a.text.split("=")[-1])), width="stretch")
+        st.dataframe(long.set_index(["fleet", "policy"]).round(1), width="stretch")
+        st.caption("Costs are realised against the true failure times: a missed failure costs a corrective repair, a visit to a "
+                   "healthy turbine is wasted preventive cost. The CARE fleet is failure-enriched (12/22 fail), so visiting "
+                   "everything wins there; on a realistic fleet the MILP is cheapest. Cost figures and wind are assumed.")
+    if plan is not None:
+        st.subheader("Example plan (one scenario)")
+        p = plan.copy()
+        no_alarm = p.rul_lo_h >= 10 * 720  # placeholder RUL the notebook gives turbines without an alarm
+        p.loc[no_alarm, ["rul_lo_h", "rul_med_h", "rul_hi_h"]] = np.nan
+        p["decision"] = np.where(p.day.notna(), "visit day " + p.day.astype("Int64").astype(str), "no visit")
+        p["outcome"] = np.select(
+            [p.day.notna() & (p.true_rul_h < p.day * 24), p.day.notna() & np.isinf(p.true_rul_h), p.day.notna(),
+             p.true_rul_h < 30 * 24],
+            ["fails before visit", "unneeded visit", "failure prevented", "missed failure (no alarm yet)"], "ok (healthy)")
+        st.dataframe(p[["turbine", "decision", "rul_lo_h", "rul_med_h", "rul_hi_h", "true_rul_h", "outcome"]].round(0),
+                     width="stretch", hide_index=True)
+        st.caption("Empty RUL = no alarm at the decision time (treated as healthy). true_rul_h = inf: the turbine does not fail.")
+
+# ---------------------------------------------------------------- work orders
+with tabs[5]:
+    if not wo_path.exists():
+        st.info("Run notebook 03.")
+    else:
+        orders = [o for o in wo_path.read_text().split("\n\n") if o.strip()]
+        for o in orders:
+            title = o.splitlines()[0]
+            with st.expander(title, expanded=True):
+                st.text(o)
