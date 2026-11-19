@@ -308,7 +308,8 @@ Uses the outputs of notebook 01 (saved in your Drive). Run 01 first.
 from sklearn.model_selection import GroupKFold
 from windpm.rul.cqr import CQR, health_indicator, hi_features, rul_targets, rul_metrics
 from windpm.rul.alarm import AlarmRUL, first_alarm_times, loo_evaluate
-from windpm.scheduling.milp import schedule, realized_cost, fixed_plan, Costs
+from windpm.scheduling.milp import Costs
+from windpm.scheduling.simulate import run_scenarios, summarize, sensitivity
 from windpm.rag.assistant import Retriever, load_chunks, work_order
 
 FARM = "A"
@@ -370,45 +371,12 @@ rul_table''',
     "md:## 3. Maintenance scheduling, scored on what actually happened",
     '''costs = Costs()
 spans = S.groupby("event_id").time.agg(["min", "max"])
-
-def run_scenarios(fleet_failing=None, seed=SEED):
-    """fleet_failing=None: all 22 CARE turbines (12 failing, benchmark is failure-enriched).
-    fleet_failing=(1, 2): realistic fleet = all healthy turbines + 1-2 randomly chosen failing ones."""
-    rng = np.random.default_rng(seed)
-    rows, example = [], None
-    healthy, failing = alarms[~alarms.is_anomaly], alarms[alarms.is_anomaly]
-    for sc in range(N_SCENARIOS):
-        wind = np.clip(rng.weibull(2.0, HORIZON) * 8.5, 0, 25)        # synthetic wind forecast (Weibull k=2)
-        fleet = alarms if fleet_failing is None else pd.concat(
-            [healthy, failing.sample(int(rng.integers(fleet_failing[0], fleet_failing[1] + 1)), random_state=int(rng.integers(1e9)))])
-        turb, true_rul = [], {}
-        for _, a in fleet.iterrows():
-            t0, t1 = spans.loc[a.event_id]
-            now = t0 + (t1 - t0) * rng.uniform(0, 0.9)                 # decision time inside the prediction period
-            name = f"E{a.event_id}"
-            true_rul[name] = (a.event_end - now).total_seconds() / 3600 if a.is_anomaly else np.inf
-            if pd.notna(a.alarm_time) and a.alarm_time <= now:         # alarm active: RUL from the other faults
-                others = alarms[alarms.event_id != a.event_id].lead_h.dropna().to_numpy()
-                lo, md, hi = AlarmRUL(ALPHA).fit(others).predict((now - a.alarm_time).total_seconds() / 3600)
-            else:                                                      # no alarm: treated as healthy
-                lo, md, hi = 10 * CAP_H, 20 * CAP_H, 30 * CAP_H
-            turb.append({"turbine": name, "rul_lo_h": lo, "rul_med_h": md, "rul_hi_h": hi})
-        turb = pd.DataFrame(turb)
-        plan, _ = schedule(turb, wind, costs, crews_per_day=2)
-        milp_days = {r.turbine: (None if pd.isna(r.day) else int(r.day)) for r in plan.itertuples()}
-        names = list(turb.turbine)
-        policies = {"MILP (alarm-gated RUL)": milp_days, "Run-to-failure": {},
-                    "Fixed: all turbines from day 0": fixed_plan(names, wind, 0),
-                    "Fixed: all turbines from day 15": fixed_plan(names, wind, 15)}
-        for pol, days in policies.items():
-            rows.append({"scenario": sc, "policy": pol, **realized_cost(days, true_rul, wind, costs)})
-        if example is None and len(plan) and plan.day.notna().any():
-            example = (plan.merge(turb, on="turbine"), true_rul)
-    res = pd.DataFrame(rows)
-    return res.groupby("policy")[["total", "failures", "preventive_visits", "unneeded_visits"]].mean().round(1), example
-
-sched_bench, example = run_scenarios(None)
-sched_real, _ = run_scenarios((1, 2))
+# fleet_failing=None: all 22 CARE turbines (12 failing, benchmark is failure-enriched)
+# fleet_failing=(1, 2): realistic fleet = all healthy turbines + 1-2 randomly chosen failing ones
+run = lambda fleet: run_scenarios(alarms, spans, costs, fleet, N_SCENARIOS, HORIZON, seed=SEED)
+res_bench, example = run(None)
+res_real, _ = run((1, 2))
+sched_bench, sched_real = summarize(res_bench), summarize(res_real)
 sched = pd.concat({"CARE benchmark fleet (12/22 failing)": sched_bench,
                    "Realistic fleet (1-2 failing + 10 healthy)": sched_real}, axis=1)
 sched.to_csv(f"{OUT}/schedule_costs_farm{FARM}.csv")
@@ -419,6 +387,11 @@ sched''',
     '''sched.xs("total", axis=1, level=1).plot.barh(figsize=(8, 3.5), title="Average realised cost per 30-day horizon (EUR)")
 plt.tight_layout(); plt.savefig(f"{OUT}/figures/schedule_costs_farm{FARM}.png", dpi=150); plt.show()
 example[0] if example is not None else "no example plan with visits"''',
+    """md:### Sensitivity to the assumed costs and crew capacity (realistic fleet)
+The euro figures are assumptions, so each one is varied on its own (same random scenarios for every setting).""",
+    '''sens = sensitivity(alarms, spans, costs, (1, 2), N_SCENARIOS, SEED)
+sens.to_csv(f"{OUT}/schedule_sensitivity_farm{FARM}.csv", index=False)
+sens''',
     "md:## 4. Maintenance assistant (retrieval-augmented work orders)",
     '''retriever = Retriever(load_chunks())
 try:

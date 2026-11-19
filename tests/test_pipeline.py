@@ -143,3 +143,22 @@ def test_alarm_rul_and_realized_cost():
     assert plan == {"A": 0, "B": 1}
     c = realized_cost({"A": 0}, {"A": 100.0, "B": 30.0, "C": np.inf}, wind)
     assert c["failures"] == 1 and c["preventive_visits"] == 1 and c["unneeded_visits"] == 0
+
+
+def test_scenarios_and_sensitivity():
+    from windpm.rul.alarm import first_alarm_times
+    from windpm.scheduling.simulate import POLICIES, run_scenarios, sensitivity, summarize
+
+    t = pd.date_range("2023-01-01", periods=2000, freq="10min")
+    starts = {1: 300, 2: 500, 3: 10**6, 4: 10**6, 5: 10**6}
+    scores = pd.concat([pd.DataFrame({"event_id": e, "time": t, "pred": np.arange(2000) >= s, "normal": True})
+                        for e, s in starts.items()])
+    events = pd.DataFrame({"event_id": list(starts), "is_anomaly": [True, True, False, False, False],
+                           "event_end": [t[-1]] * 5})
+    alarms = first_alarm_times(scores, events, crit_threshold=10)
+    spans = scores.groupby("event_id").time.agg(["min", "max"])
+    res, _ = run_scenarios(alarms, spans, n_scenarios=3, horizon=15)
+    assert set(res.policy) == set(POLICIES) and len(res) == 3 * len(POLICIES)
+    assert summarize(res).loc["Run-to-failure", "preventive_visits"] == 0
+    sens = sensitivity(alarms, spans, fleet_failing=(1, 1), n_scenarios=2, failure=(120_000,), preventive=(15_000,), crews=(1,))
+    assert list(sens.parameter) == ["failure cost (EUR)", "preventive cost (EUR)", "crews per day"]

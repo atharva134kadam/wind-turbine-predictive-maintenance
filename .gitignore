@@ -13,3 +13,4 @@ reports/*
 !reports/.gitkeep
 .env
 *.egg-info/
+reports_download/

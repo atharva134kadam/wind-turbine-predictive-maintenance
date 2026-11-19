@@ -55,6 +55,7 @@ rul = load(f"rul_predictions_farm{FARM}.csv.gz", parse_dates=["time"])
 rul_m = load(f"rul_metrics_farm{FARM}.csv", index_col=0)
 costs = load(f"schedule_costs_farm{FARM}.csv", header=[0, 1], index_col=0)
 plan = load(f"schedule_plan_farm{FARM}.csv")
+sens = load(f"schedule_sensitivity_farm{FARM}.csv")
 wo_path = R / f"work_orders_farm{FARM}.txt"
 
 st.title("Wind turbine predictive maintenance")
@@ -224,6 +225,21 @@ with tabs[4]:
         st.caption("Costs are realised against the true failure times: a missed failure costs a corrective repair, a visit to a "
                    "healthy turbine is wasted preventive cost. The CARE fleet is failure-enriched (12/22 fail), so visiting "
                    "everything wins there; on a realistic fleet the MILP is cheapest. Cost figures and wind are assumed.")
+    if sens is not None:
+        st.subheader("Sensitivity to the assumed costs and crew capacity (realistic fleet)")
+        cols = st.columns(3)
+        pol = [c for c in sens.columns if c.startswith(("MILP (", "Run-to", "Fixed"))]
+        for col, (param, g) in zip(cols, sens.groupby("parameter", sort=False)):
+            lg = g.melt(id_vars="value", value_vars=pol, var_name="policy", value_name="cost")
+            col.plotly_chart(px.line(lg, x="value", y="cost", color="policy", markers=True, height=300, title=param)
+                             .update_layout(margin=dict(t=40), showlegend=col is cols[-1], xaxis_title=None,
+                                            yaxis_title="EUR per 30 days", legend=dict(font=dict(size=9))),
+                             width="stretch")
+        st.dataframe(sens[["parameter", "value", "MILP_saving_vs_best_alternative_%", "MILP_cheapest_in_%_of_scenarios"]],
+                     width="stretch", hide_index=True)
+        st.caption("Each assumption is varied on its own with the same random scenarios. The MILP's advantage is modest and "
+                   "vanishes when failures are very expensive or preventive visits very cheap (then visiting every turbine "
+                   "is as good), because the detector only raises alarms for about half of the faults.")
     if plan is not None:
         st.subheader("Example plan (one scenario)")
         p = plan.copy()
