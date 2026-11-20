@@ -7,7 +7,7 @@ End-to-end predictive maintenance pipeline for wind turbines, implementing the p
 | Module | Method | Data |
 |---|---|---|
 | Anomaly detection | LSTM autoencoder; per-sensor error normalised per turbine, top-3 sensors, persistence + CARE criticality alarm (baselines: dense AE, Isolation Forest) | CARE to Compare, wind farm A (SCADA) |
-| Fault diagnosis | 1D CNN vs convolutional autoencoder + logistic regression, split by recording | Fraunhofer LBF (vibration, 21 accelerometers) |
+| Fault diagnosis | 1D CNN vs spectral/envelope features + random forest (and their average) vs convolutional autoencoder + logistic regression, split by recording | Fraunhofer LBF (vibration, 21 accelerometers) |
 | Explainability | Kernel SHAP on the anomaly score; GradientExplainer on the CNN | both |
 | RUL prediction | Alarm-gated lead time with leave-one-event-out conformal 90% interval (baseline: health indicator + conformalized quantile regression) | anomaly scores |
 | Maintenance scheduling | Cost-based MILP (crews, weather windows), evaluated on true failure times + sensitivity analysis | RUL + synthetic wind forecast |
@@ -26,7 +26,7 @@ See [docs/PLAN.md](docs/PLAN.md) for the full project plan and milestones.
 | Notebook | What it does | Download | Approx. time |
 |---|---|---|---|
 | `notebooks/01_care_anomaly_detection.ipynb` | LSTM-AE vs Dense-AE vs Isolation Forest, CARE-style metrics, SHAP sensors | ~160 MB (farm A only) | 20–40 min (GPU) |
-| `notebooks/02_lbf_fault_diagnosis.ipynb` | 1D CNN vs autoencoder + LogReg, confusion matrices, channel SHAP | ~4.5 GB (6 recordings per fault folder) | 30–60 min GPU; on CPU it switches to smaller settings. Zenodo can be slow (~0.4 MB/s seen: 2.5 h) |
+| `notebooks/02_lbf_fault_diagnosis.ipynb` | 1D CNN vs spectral features + random forest vs autoencoder + LogReg, confusion matrices, channel SHAP / permutation importance | ~4.5 GB (6 recordings per fault folder) | ~3–3.5 h on GPU, mostly the download (the spectral features + forest add ~5 min); on CPU it switches to smaller settings. Zenodo can be slow (~0.4 MB/s seen: 2.5 h) |
 | `notebooks/03_rul_scheduling_assistant.ipynb` | Alarm-gated RUL, MILP schedule vs baselines on realised cost, sensitivity, work orders | — (uses 01's output) | ~5 min (CPU is fine) |
 
 No GPU quota left? Notebook 03 runs on CPU; notebook 02 detects CPU and uses fewer windows/epochs.
@@ -42,7 +42,7 @@ python scripts/fetch_reports.py          # downloads the shared Drive results fo
 streamlit run src/windpm/dashboard/app.py -- --reports reports
 ```
 Tabs: overview (headline numbers), anomaly detection (model comparison, per-event results, score
-timeline, SHAP sensors), fault diagnosis (CNN vs autoencoder, confusion matrices, channel SHAP),
+timeline, SHAP sensors), fault diagnosis (CNN, spectral + random forest, their average, autoencoder; confusion matrices, channel importance),
 remaining useful life (alarm-gated estimate vs truth, CQR baseline), maintenance scheduling
 (realised cost per policy and fleet, sensitivity, example plan with outcomes) and work orders.
 
@@ -71,6 +71,8 @@ both models; Colab run above: 5/12 vs 8/12), so differences of one or two events
 | Conv. autoencoder + logistic regression | 0.28 | 0.27 |
 
 Weak spot: healthy recordings are classified as outer-race damage (healthy recall 0.07).
+Notebook 02 now also trains spectral/envelope-spectrum features + random forest and the CNN + forest
+average; the table above is from the earlier CPU run and is updated after the GPU run.
 
 **Remaining useful life** (90% interval)
 
@@ -113,7 +115,7 @@ data/raw|processed  datasets (git-ignored)
 src/windpm/
   data/             loaders + preprocessing (SCADA filtering/normalisation, vibration windowing)
   anomaly/          LSTM autoencoder, thresholding
-  diagnosis/        autoencoder + 1D CNN fault classifiers
+  diagnosis/        1D CNN, autoencoder, spectral features + random forest
   explain/          SHAP analysis
   rul/              alarm-gated RUL (conformal), health indicator + CQR baseline
   scheduling/       MILP scheduler, realised-cost scenarios, sensitivity

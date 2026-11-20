@@ -195,12 +195,16 @@ print(json.dumps(summary["LSTM-AE"], indent=2, default=str))''',
 ]
 
 NB2 = [
-    """md:# 02 · Vibration fault diagnosis: 1D CNN vs. autoencoder (Fraunhofer LBF)
+    """md:# 02 · Vibration fault diagnosis: 1D CNN vs. spectral features vs. autoencoder (Fraunhofer LBF)
 
 Downloads a subset of the LBF dataset (Healthy, Imbalance_High, Aerodynamic_15_Degrees,
 Bearing; 6 recordings per fault folder, ~4.5 GB, read straight out of the Zenodo zips), cuts recordings into overlapping windows, splits **by recording**
-(no window from a test file is seen in training), and compares a supervised 1D CNN with an
-unsupervised convolutional autoencoder + logistic regression on its latent features.
+(no window from a test file is seen in training), and compares
+* a supervised **1D CNN** on the raw windows,
+* **spectral features + random forest** (time-domain statistics, band powers of the spectrum and of the
+  envelope spectrum per channel: the classical condition-monitoring approach),
+* their **average** (CNN and random-forest probabilities averaged; fixed in advance, not tuned),
+* an unsupervised convolutional **autoencoder + logistic regression** on its latent features.
 
 **Run:** GPU runtime, then Run all. Check the output of the *inspect* cell: if the
 channels look wrong, set `CHANNELS` to the right variable names and re-run.""",
@@ -211,6 +215,7 @@ from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import ConfusionMatrixDisplay
 from windpm.data.lbf import download_lbf, list_recordings, inspect_mat, load_mat, build_dataset, file_split, DEFAULT_ZIPS
 from windpm.diagnosis import models as dm
+from windpm.diagnosis.spectral import spectral_features, train_spectral_rf, predict_proba_full, channel_importance
 from windpm.explain.shap_explain import cnn_channel_shap
 from windpm.anomaly.lstm_ae import device
 print("device:", device())
@@ -264,20 +269,39 @@ mu, sd = Ztr.mean(0), Ztr.std(0) + 1e-8
 clf = LogisticRegression(max_iter=2000, class_weight="balanced").fit((Ztr - mu) / sd, ytr)
 ae_rep = dm.classification_report_dict(yte, clf.predict((Zte - mu) / sd), classes)
 ae_rep''',
-    "md:## 4. Comparison",
-    '''comp = pd.DataFrame({
-    "1D CNN": {"accuracy": cnn_rep["accuracy"], "macro_F1": cnn_rep["macro_F1"], **{f"recall_{k}": v for k, v in cnn_rep["recall_per_class"].items()}},
-    "AE + LogReg": {"accuracy": ae_rep["accuracy"], "macro_F1": ae_rep["macro_F1"], **{f"recall_{k}": v for k, v in ae_rep["recall_per_class"].items()}},
-}).round(3)
+    "md:## 4. Spectral features + random forest, and CNN + spectral average",
+    '''t0 = time.time()
+Ftr, feat_names = spectral_features(Xtr, ch_names)
+Fva, _ = spectral_features(Xva, ch_names)
+Fte, _ = spectral_features(Xte, ch_names)
+print(f"{Ftr.shape[1]} features per window ({len(feat_names) // len(ch_names)} per channel), computed in {time.time() - t0:.0f}s")
+t0 = time.time()
+rf = train_spectral_rf(Ftr, ytr, Fva, yva, seed=SEED)
+print(f"random forest trained in {time.time() - t0:.0f}s")
+P_rf = predict_proba_full(rf, Fte, len(classes))
+spec_rep = dm.classification_report_dict(yte, P_rf.argmax(1), classes)
+ens_rep = dm.classification_report_dict(yte, ((dm.predict_proba(cnn, Xte) + P_rf) / 2).argmax(1), classes)
+print("spectral + RF macro-F1", round(spec_rep["macro_F1"], 3), "| CNN + spectral average macro-F1", round(ens_rep["macro_F1"], 3))
+spec_rep''',
+    "md:## 5. Comparison",
+    '''reps = {"1D CNN": cnn_rep, "Spectral + RF": spec_rep, "CNN + spectral (avg)": ens_rep, "AE + LogReg": ae_rep}
+comp = pd.DataFrame({name: {"accuracy": r["accuracy"], "macro_F1": r["macro_F1"],
+                            **{f"recall_{k}": v for k, v in r["recall_per_class"].items()}}
+                     for name, r in reps.items()}).round(3)
 comp.to_csv(f"{OUT}/diagnosis_metrics.csv")
-json.dump({"classes": classes, "channels": ch_names, "cnn": cnn_rep, "ae": ae_rep}, open(f"{OUT}/diagnosis_report.json", "w"), indent=2)
-fig, axes = plt.subplots(1, 2, figsize=(13, 5))
-for ax, (name, rep) in zip(axes, [("1D CNN", cnn_rep), ("AE + LogReg", ae_rep)]):
-    ConfusionMatrixDisplay(np.array(rep["confusion_matrix"]), display_labels=classes).plot(ax=ax, xticks_rotation=45, colorbar=False)
-    ax.set_title(f"{name} (macro-F1 {rep['macro_F1']:.2f})")
+json.dump({"classes": classes, "channels": ch_names, "cnn": cnn_rep, "spectral": spec_rep, "ensemble": ens_rep,
+           "ae": ae_rep, "n_spectral_features": int(Ftr.shape[1]),
+           "settings": {"files_per_folder": FILES_PER_FOLDER, "window": WINDOW, "max_windows_per_file": MAX_WIN_PER_FILE,
+                        "epochs": EPOCHS, "device": device().type,
+                        "train_val_test_windows": [int(len(ytr)), int(len(yva)), int(len(yte))]}},
+          open(f"{OUT}/diagnosis_report.json", "w"), indent=2)
+fig, axes = plt.subplots(2, 2, figsize=(13, 11))
+for ax, (name, r) in zip(axes.ravel(), reps.items()):
+    ConfusionMatrixDisplay(np.array(r["confusion_matrix"]), display_labels=classes).plot(ax=ax, xticks_rotation=45, colorbar=False)
+    ax.set_title(f"{name} (macro-F1 {r['macro_F1']:.2f})")
 plt.tight_layout(); plt.savefig(f"{OUT}/figures/diagnosis_confusion.png", dpi=150); plt.show()
 comp''',
-    "md:## 5. SHAP: which vibration channels matter per fault class",
+    "md:## 6. Which vibration channels matter: SHAP for the CNN, permutation importance for the random forest",
     '''rng = np.random.default_rng(SEED)
 bg = Xtr[rng.choice(len(Xtr), min(100, len(Xtr)), replace=False)]
 ex = Xte[rng.choice(len(Xte), min(60, len(Xte)), replace=False)]
@@ -286,6 +310,10 @@ imp.columns = classes
 imp.to_csv(f"{OUT}/diagnosis_channel_shap.csv")
 (imp / imp.sum()).plot.bar(figsize=(10, 4), title="Relative channel importance per class (mean |SHAP|)")
 plt.tight_layout(); plt.savefig(f"{OUT}/figures/diagnosis_channel_shap.png", dpi=150); plt.show()''',
+    '''rf_imp = channel_importance(rf, Fte, yte, feat_names, seed=SEED)   # drop in test macro-F1 when a channel is shuffled
+rf_imp.to_csv(f"{OUT}/diagnosis_spectral_channel_importance.csv")
+rf_imp.plot.bar(figsize=(10, 3.5), title="Random forest: drop in macro-F1 when a channel's features are shuffled")
+plt.tight_layout(); plt.savefig(f"{OUT}/figures/diagnosis_spectral_channel_importance.png", dpi=150); plt.show()''',
 ]
 
 NB3 = [

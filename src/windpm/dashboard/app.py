@@ -39,6 +39,9 @@ def alarm_table(scores, events):
     return alarms, loo
 
 
+DIAG_MODELS = {"cnn": "1D CNN", "spectral": "Spectral + RF", "ensemble": "CNN + spectral (avg)", "ae": "AE + LogReg"}
+
+
 def fmt_eur(x):
     return f"€{x / 1e6:.2f}M" if x >= 1e6 else f"€{x / 1e3:.0f}k"
 
@@ -51,6 +54,7 @@ shap_df = load(f"shap_top_sensors_farm{FARM}.csv")
 diag = load("diagnosis_report.json")
 diag_m = load("diagnosis_metrics.csv", index_col=0)
 ch_shap = load("diagnosis_channel_shap.csv", index_col=0)
+rf_imp = load("diagnosis_spectral_channel_importance.csv", index_col=0)
 rul = load(f"rul_predictions_farm{FARM}.csv.gz", parse_dates=["time"])
 rul_m = load(f"rul_metrics_farm{FARM}.csv", index_col=0)
 costs = load(f"schedule_costs_farm{FARM}.csv", header=[0, 1], index_col=0)
@@ -80,8 +84,11 @@ with tabs[0]:
         c[1].metric("Faults detected · false alarms", f"{int(a.detected.sum())}/{len(a)} · {int(n.detected.sum())}/{len(n)}",
                     help=f"Median warning before failure: {a.lead_time_h.median():.0f} h")
     if diag is not None:
-        c[2].metric("Fault diagnosis · 1D CNN macro-F1", f"{diag['cnn']['macro_F1']:.2f}",
-                    delta=f"{diag['cnn']['macro_F1'] - diag['ae']['macro_F1']:+.2f} vs autoencoder")
+        dm_ = {k: v for k, v in DIAG_MODELS.items() if k in diag}
+        bk = max(dm_, key=lambda k: diag[k]["macro_F1"])
+        c[2].metric(f"Fault diagnosis · macro-F1 ({dm_[bk]})", f"{diag[bk]['macro_F1']:.2f}",
+                    delta=f"{diag[bk]['macro_F1'] - diag['ae']['macro_F1']:+.2f} vs autoencoder",
+                    help="Best of: " + ", ".join(f"{n} {diag[k]['macro_F1']:.2f}" for k, n in dm_.items()))
     if costs is not None:
         fleet = [f for f in costs.columns.levels[0] if f.startswith("Realistic")]
         if fleet:
@@ -95,7 +102,7 @@ with tabs[0]:
 |---|---|---|---|
 | Anomaly detection | CARE SCADA, farm A (22 events: 12 faults, 10 normal) | LSTM autoencoder, per-sensor normalised error, persistence + criticality alarm | anomaly score, alarms, lead time |
 | Explanation | same | Kernel SHAP on the anomaly score | top sensors per fault |
-| Fault diagnosis | LBF vibration test rig, 6 classes, 21 accelerometers | 1D CNN vs conv. autoencoder + logistic regression, split by recording | fault class |
+| Fault diagnosis | LBF vibration test rig, 6 classes, 21 accelerometers | 1D CNN, spectral/envelope features + random forest, their average, conv. autoencoder + logistic regression; split by recording | fault class |
 | Remaining useful life | anomaly scores | alarm-gated lead time + conformal 90 % interval (baseline: health-indicator CQR) | RUL with interval |
 | Scheduling | RUL + synthetic wind forecast | MILP (crews, weather windows), scored on true failure times | maintenance plan, cost |
 | Work orders | knowledge base | TF-IDF retrieval | work orders |
@@ -150,26 +157,36 @@ with tabs[2]:
         st.info("Run notebook 02.")
     else:
         classes = diag["classes"]
-        c1, c2 = st.columns(2)
-        c1.metric("1D CNN", f"accuracy {diag['cnn']['accuracy']:.2f} · macro-F1 {diag['cnn']['macro_F1']:.2f}")
-        c2.metric("Autoencoder + logistic regression", f"accuracy {diag['ae']['accuracy']:.2f} · macro-F1 {diag['ae']['macro_F1']:.2f}")
-        rec = pd.DataFrame({"1D CNN": diag["cnn"]["recall_per_class"], "AE + LogReg": diag["ae"]["recall_per_class"]})
+        models = {n: diag[k] for k, n in DIAG_MODELS.items() if k in diag}
+        for col, (n, r) in zip(st.columns(len(models)), models.items()):
+            col.metric(n, f"macro-F1 {r['macro_F1']:.2f}", help=f"accuracy {r['accuracy']:.2f}")
+        if "settings" in diag:
+            s_ = diag["settings"]
+            st.caption(f"Run settings: {s_['device'].upper()}, {s_['files_per_folder']} recordings per fault folder, "
+                       f"{s_['epochs']} CNN epochs; train/validation/test windows {s_['train_val_test_windows']}. "
+                       f"{diag.get('n_spectral_features', '')} spectral features per window.")
+        rec = pd.DataFrame({n: r["recall_per_class"] for n, r in models.items()})
         st.subheader("Recall per fault class")
         st.plotly_chart(px.bar(rec.reset_index(names="class").melt("class", var_name="model", value_name="recall"),
                                x="class", y="recall", color="model", barmode="group", height=320, range_y=[0, 1])
                         .update_layout(margin=dict(t=10)), width="stretch")
         st.subheader("Confusion matrices (rows = true class, columns = predicted)")
-        cols = st.columns(2)
-        for col, (name, key) in zip(cols, [("1D CNN", "cnn"), ("AE + LogReg", "ae")]):
-            cm = np.array(diag[key]["confusion_matrix"])
-            col.plotly_chart(px.imshow(cm, x=classes, y=classes, text_auto=True, color_continuous_scale="Blues",
-                                       title=name, height=420).update_layout(coloraxis_showscale=False, margin=dict(t=40)),
-                             width="stretch")
+        items = list(models.items())
+        for i in range(0, len(items), 2):
+            for col, (name, r) in zip(st.columns(2), items[i:i + 2]):
+                cm = np.array(r["confusion_matrix"])
+                col.plotly_chart(px.imshow(cm, x=classes, y=classes, text_auto=True, color_continuous_scale="Blues",
+                                           title=name, height=420).update_layout(coloraxis_showscale=False, margin=dict(t=40)),
+                                 width="stretch")
         if ch_shap is not None:
             st.subheader("Which vibration channels the CNN relies on (mean |SHAP|, normalised per class)")
             st.plotly_chart(px.imshow(ch_shap / ch_shap.sum(), aspect="auto", color_continuous_scale="Viridis", height=520)
                             .update_layout(margin=dict(t=10)), width="stretch")
             st.caption("brng = bearing housing, Nacl = nacelle, bot/top = tower bottom/top accelerometers; x/y/z = axis.")
+        if rf_imp is not None:
+            st.subheader("Which channels the random forest relies on (drop in macro-F1 when a channel is shuffled)")
+            st.plotly_chart(px.bar(rf_imp.reset_index(names="channel"), x="channel", y=rf_imp.columns[0], height=300)
+                            .update_layout(margin=dict(t=10), yaxis_title="macro-F1 drop"), width="stretch")
         st.caption(f"Channels: {', '.join(diag['channels'])}")
 
 # ---------------------------------------------------------------- RUL

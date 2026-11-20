@@ -162,3 +162,21 @@ def test_scenarios_and_sensitivity():
     assert summarize(res).loc["Run-to-failure", "preventive_visits"] == 0
     sens = sensitivity(alarms, spans, fleet_failing=(1, 1), n_scenarios=2, failure=(120_000,), preventive=(15_000,), crews=(1,))
     assert list(sens.parameter) == ["failure cost (EUR)", "preventive cost (EUR)", "crews per day"]
+
+
+def test_spectral_features_and_rf():
+    import numpy as np
+    from windpm.diagnosis.spectral import spectral_features, train_spectral_rf, predict_proba_full, channel_importance
+    rng = np.random.default_rng(0)
+    y = np.repeat(np.arange(3), 40)
+    t = np.arange(1024) / 1024
+    X = rng.standard_normal((120, 2, 1024)).astype(np.float32)
+    X[:, 0] += np.sin(2 * np.pi * (50 + 100 * y)[:, None] * t)      # class-specific tone on channel a
+    F, names = spectral_features(X, ["a", "b"])
+    assert F.shape == (120, len(names)) and np.isfinite(F).all()
+    tr, te = np.arange(120) % 2 == 0, np.arange(120) % 2 == 1
+    rf = train_spectral_rf(F[tr], y[tr], n_estimators=50, verbose=False)
+    P = predict_proba_full(rf, F[te], 4)                               # 4th class absent: column stays 0
+    assert P.shape == (60, 4) and (P.argmax(1) == y[te]).mean() > 0.9
+    imp = channel_importance(rf, F[te], y[te], names)
+    assert imp.index[0] == "a"
