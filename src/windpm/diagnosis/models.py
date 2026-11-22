@@ -52,8 +52,11 @@ class ConvAutoencoder(nn.Module):
 
 def normalize_windows(X_train: np.ndarray, *others: np.ndarray):
     """Per-channel z-score using training statistics."""
-    mu = X_train.mean(axis=(0, 2), keepdims=True)
-    sd = X_train.std(axis=(0, 2), keepdims=True) + 1e-8
+    for x in (X_train, *others):
+        if not np.isfinite(x).all():
+            raise ValueError("windows contain NaN/inf; build_dataset drops corrupt windows, rebuild the dataset")
+    mu = X_train.mean(axis=(0, 2), keepdims=True, dtype=np.float64)
+    sd = X_train.std(axis=(0, 2), keepdims=True, dtype=np.float64) + 1e-8
     return [((x - mu) / sd).astype(np.float32) for x in (X_train, *others)]
 
 

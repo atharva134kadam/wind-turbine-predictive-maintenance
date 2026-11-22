@@ -176,7 +176,8 @@ def load_mat(path: str | Path, channels: list[str] | None = None,
             from fractions import Fraction
             from scipy.signal import resample_poly
             r = Fraction(T, len(v)).limit_denominator(1000)
-            v = resample_poly(v.astype(np.float64), r.numerator, r.denominator)
+            with np.errstate(invalid="ignore", over="ignore"):   # corrupt samples stay NaN and are dropped per window
+                v = resample_poly(v.astype(np.float64), r.numerator, r.denominator)
         out.append(v[:T].astype(np.float32))
     return np.stack(out), names
 
@@ -205,6 +206,16 @@ def window_signal(sig: np.ndarray, window: int, overlap: float = 0.5,
     return np.stack([sig[:, s:s + window] for s in starts]) if len(starts) else np.empty((0, sig.shape[0], window), np.float32)
 
 
+def drop_corrupt_windows(w: np.ndarray, max_abs: float = 1e6) -> tuple[np.ndarray, int]:
+    """Remove windows with NaN/inf or physically impossible values (sensor dropouts or logging
+    errors in some recordings; one LBF inner-race file has them). Returns (clean windows, number dropped)."""
+    if len(w) == 0:
+        return w, 0
+    with np.errstate(invalid="ignore"):
+        ok = np.isfinite(w).all(axis=(1, 2)) & (np.nan_to_num(np.abs(w), nan=np.inf).max(axis=(1, 2)) < max_abs)
+    return w[ok], int((~ok).sum())
+
+
 def build_dataset(root: str | Path, window: int = 2048, overlap: float = 0.5,
                   max_windows_per_file: int = 300, decimate: int = 1,
                   channels: list[str] | None = None, seed: int = 0):
@@ -225,8 +236,10 @@ def build_dataset(root: str | Path, window: int = 2048, overlap: float = 0.5,
             if keep != names:
                 raise ValueError(f"Channel mismatch in {p}: {ch} vs {names}. Pass channels=")
         w = window_signal(sig, window, overlap, max_windows_per_file, decimate, rng)
+        w, n_bad = drop_corrupt_windows(w)
         X.append(w); y += [classes.index(lab)] * len(w); g += [i] * len(w)
-        print(f"[{i+1}/{len(recs)}] {p.name:45s} {lab:15s} {len(w)} windows")
+        note = f"  ({n_bad} corrupt windows dropped)" if n_bad else ""
+        print(f"[{i+1}/{len(recs)}] {p.name:45s} {lab:15s} {len(w)} windows{note}")
     return np.concatenate(X), np.array(y), np.array(g), classes, names
 
 

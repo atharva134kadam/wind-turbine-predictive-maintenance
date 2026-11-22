@@ -59,6 +59,18 @@ os.makedirs(f"{{OUT}}/figures", exist_ok=True)
 print("DATA =", DATA, "| OUT =", OUT)'''
 
 
+SAVE = """# --- Save results: if Google Drive did not connect, download them now as a zip (before the runtime stops)
+if (IN_COLAB or IN_KAGGLE) and not DRIVE_OK:
+    import shutil
+    zip_path = shutil.make_archive("/content/windpm_reports" if IN_COLAB else "/kaggle/working/windpm_reports", "zip", OUT)
+    if IN_COLAB:
+        from google.colab import files
+        files.download(zip_path)
+    print("Results zipped to", zip_path, "- on your computer run: python scripts/fetch_reports.py <path to the zip>")
+else:
+    print("Results saved in", OUT)"""
+
+
 def nb(cells):
     n = nbf.v4.new_notebook()
     n.metadata = {"accelerator": "GPU", "colab": {"provenance": []},
@@ -192,6 +204,7 @@ shap_df''',
     agg.plot.barh(figsize=(8, 5), title=f"Farm {FARM}: sensors most often driving anomalies (sum of SHAP)")
     plt.tight_layout(); plt.savefig(f"{OUT}/figures/shap_summary_farm{FARM}.png", dpi=150); plt.show()
 print(json.dumps(summary["LSTM-AE"], indent=2, default=str))''',
+    SAVE,
 ]
 
 NB2 = [
@@ -314,6 +327,7 @@ plt.tight_layout(); plt.savefig(f"{OUT}/figures/diagnosis_channel_shap.png", dpi
 rf_imp.to_csv(f"{OUT}/diagnosis_spectral_channel_importance.csv")
 rf_imp.plot.bar(figsize=(10, 3.5), title="Random forest: drop in macro-F1 when a channel's features are shuffled")
 plt.tight_layout(); plt.savefig(f"{OUT}/figures/diagnosis_spectral_channel_importance.png", dpi=150); plt.show()''',
+    SAVE,
 ]
 
 NB3 = [
@@ -454,6 +468,7 @@ if RUN_LLM:
     from windpm.rag.evaluate import run as eval_work_orders
     wo_summary = eval_work_orders(OUT, FARM, LLM_MODEL)      # writes work_order_eval.json/.csv and work_orders_llm_farm{FARM}.txt
     print(open(f"{OUT}/work_orders_llm_farm{FARM}.txt").read()[:3000])''',
+    SAVE,
 ]
 
 
