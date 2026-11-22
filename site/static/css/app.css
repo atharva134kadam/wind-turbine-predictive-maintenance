@@ -227,3 +227,26 @@ details.disclose .inner { padding: 0 16px 14px; }
 .tag { display: inline-block; font-size: 11px; font-weight: 600; color: var(--ink-2); background: var(--surface-2); border: 1px solid var(--line); border-radius: 5px; padding: 0 6px; margin-right: 4px; }
 .kpi .label svg { width: 15px; height: 15px; color: var(--ink-3); }
 .replay svg { width: 16px; height: 16px; color: var(--ink-3); flex: none; }
+
+/* ---------- long-form guide (How it works) ---------- */
+.guide-section { scroll-margin-top: 96px; }
+.toc { display: flex; flex-wrap: wrap; gap: 6px; }
+.toc button { border: 1px solid var(--line-2); background: var(--surface); color: var(--ink-2); border-radius: 999px; padding: 4px 11px; font: 600 12px var(--font); cursor: pointer; }
+.toc button:hover { background: var(--accent-soft); color: var(--accent); border-color: transparent; }
+.guide h3 { font-size: 13px; text-transform: uppercase; letter-spacing: .05em; color: var(--ink-3); margin: 16px 0 6px; }
+.guide h3:first-child { margin-top: 0; }
+.guide p, .guide li { color: var(--ink-2); line-height: 1.6; }
+.guide strong { color: var(--ink); }
+.guide ul, .guide ol { padding-left: 20px; margin: 4px 0 8px; }
+.guide li { margin: 3px 0; }
+.formula { font-family: var(--mono); font-size: 12.5px; background: var(--surface-2); border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: 6px; padding: 8px 12px; margin: 6px 0 10px; white-space: pre-wrap; color: var(--ink); }
+.result-box { background: var(--accent-soft); border-radius: 8px; padding: 10px 14px; margin: 8px 0; color: var(--ink); }
+.limit-box { background: var(--warn-soft); border-radius: 8px; padding: 10px 14px; margin: 8px 0; color: var(--ink); }
+.code-ref { font-family: var(--mono); font-size: 12px; color: var(--ink-2); }
+.qa details { border: 1px solid var(--line); border-radius: 8px; margin-bottom: 8px; background: var(--surface); }
+.qa summary { cursor: pointer; padding: 10px 14px; font-weight: 600; list-style: none; }
+.qa summary::-webkit-details-marker { display: none; }
+.qa summary::before { content: "Q"; display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 5px; background: var(--accent-soft); color: var(--accent); font-size: 11px; margin-right: 10px; }
+.qa .a { padding: 0 14px 12px 44px; color: var(--ink-2); line-height: 1.6; }
+.cols2 { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 24px; }
+@media (max-width: 900px) { .cols2 { grid-template-columns: 1fr; } }
