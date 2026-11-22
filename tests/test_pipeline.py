@@ -180,3 +180,27 @@ def test_spectral_features_and_rf():
     assert P.shape == (60, 4) and (P.argmax(1) == y[te]).mean() > 0.9
     imp = channel_importance(rf, F[te], y[te], names)
     assert imp.index[0] == "a"
+
+
+def test_grounding_check_and_llm_work_order():
+    from windpm.rag.assistant import Retriever, llm_work_order, load_chunks
+    from windpm.rag.grounding import check
+    passages = ["Inspection: check oil level and filter, take oil sample for particle count.",
+                "Safety: lock out rotor and yaw, apply rotor lock before entering hub."]
+    good = ("LIKELY CAUSE: Not covered by references.\nINSPECTION:\n- check oil level and filter, take oil sample [1]\n"
+            "ACTIONS:\n- Not covered by references.\nSAFETY:\n- lock out rotor and yaw before entering hub [2]\nPARTS:\n- oil filter [1]")
+    assert check(good, passages)["accepted"]
+    bad = good.replace("[2]", "[7]").replace("oil filter [1]", "torque bolts to 350 Nm [1]")
+    r = check(bad, passages)
+    assert not r["accepted"] and r["invalid_citations"] == [7] and r["invented_numbers"] == ["350"]
+
+    class Echo:          # stand-in LLM: copies the first retrieved passage with a citation
+        model_name = "echo"
+        def chat(self, system, user):
+            first = user.split("Reference passages:\n")[1].splitlines()[0].split(") ", 1)[1]
+            return f"LIKELY CAUSE: {first} [1]\nINSPECTION:\n- {first} [1]\nSAFETY:\n- {first} [1]"
+    ret = Retriever(load_chunks())
+    o = llm_work_order("T1", "bearing_outer", [], (10.0, 50.0, 100.0), ret, Echo())
+    assert o["check"]["accepted"] and "URGENT" in o["work_order"] and o["references"]
+    o = llm_work_order("T2", "zzqx", [], None, ret, Echo())                 # nothing retrieved: abstain
+    assert not o["check"]["accepted"] and o["llm_output"] == "" and "Escalate" in o["work_order"]

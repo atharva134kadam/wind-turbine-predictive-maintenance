@@ -436,7 +436,23 @@ for _, r in visits.iterrows():
     sensors = shap_df[shap_df.event_id == e].sort_values("rank")["description"].head(3).tolist()
     wo = work_order(r.turbine, None, sensors, (r.rul_lo_h, r.rul_med_h, r.rul_hi_h), retriever)
     orders.append(wo); print(wo, "\\n" + "-" * 80)
-open(f"{OUT}/work_orders_farm{FARM}.txt", "w").write("\\n\\n".join(orders) or "No visits scheduled in the example scenario.")''',
+open(f"{OUT}/work_orders_farm{FARM}.txt", "w").write("\\n\\n".join(orders) or "No visits scheduled in the example scenario.")''',    """md:## 5. LLM-written work orders and their evaluation (generative AI)
+
+A local open-weight model (**Qwen2.5-1.5B-Instruct**, Apache-2.0, ~3 GB download, no API key) writes the
+procedure part of each work order from the retrieved passages and must cite a passage on every line.
+The facts (turbine, sensors, RUL, priority) are filled in by code, not by the model. An automatic
+**grounding check** accepts the text only if every citation exists, most lines are supported by the
+cited passage and no number appears that is not in the references or inputs; otherwise the
+retrieved passages are shown instead.
+
+Test suite: every SCADA fault and false alarm, each vibration fault class, and edge cases (no
+information, a fault the knowledge base does not cover, a prompt-injection attempt, imminent failure).
+Time: ~2-5 min on GPU, ~30-40 min on CPU. Set `RUN_LLM = False` to skip.""",
+    '''RUN_LLM = True
+if RUN_LLM:
+    from windpm.rag.evaluate import run as eval_work_orders
+    wo_summary = eval_work_orders(OUT, FARM)      # writes work_order_eval.json/.csv and work_orders_llm_farm{FARM}.txt
+    print(open(f"{OUT}/work_orders_llm_farm{FARM}.txt").read()[:3000])''',
 ]
 
 

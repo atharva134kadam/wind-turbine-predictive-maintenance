@@ -105,7 +105,7 @@ with tabs[0]:
 | Fault diagnosis | LBF vibration test rig, 6 classes, 21 accelerometers | 1D CNN, spectral/envelope features + random forest, their average, conv. autoencoder + logistic regression; split by recording | fault class |
 | Remaining useful life | anomaly scores | alarm-gated lead time + conformal 90 % interval (baseline: health-indicator CQR) | RUL with interval |
 | Scheduling | RUL + synthetic wind forecast | MILP (crews, weather windows), scored on true failure times | maintenance plan, cost |
-| Work orders | knowledge base | TF-IDF retrieval | work orders |
+| Work orders (generative AI) | maintenance knowledge base | TF-IDF retrieval + local LLM (Qwen2.5-Instruct) with citations + automatic grounding check | grounded work orders |
 """)
     st.info("Caveats: the CARE score is our approximation of the benchmark metric; fault diagnosis is tested on one "
             "held-out recording per class and was trained on CPU with reduced settings; costs and wind forecast are assumed.")
@@ -273,9 +273,47 @@ with tabs[4]:
 
 # ---------------------------------------------------------------- work orders
 with tabs[5]:
-    if not wo_path.exists():
-        st.info("Run notebook 03.")
+    wo_eval = load("work_order_eval.json")
+    if wo_eval is not None:
+        sm = wo_eval["summary"]
+        st.caption(f"Retrieval-augmented generation: TF-IDF retrieval over the maintenance knowledge base "
+                   f"({sm['knowledge_base']['chunks']} passages, top {sm['knowledge_base']['k']}) → "
+                   f"{sm['model']['name']} ({sm['model']['parameters'] / 1e9:.2f} B parameters, local, greedy decoding) "
+                   "writes the procedure with a citation per line → automatic grounding check. Facts (turbine, sensors, "
+                   "RUL, priority) are written by code, not by the model. Rejected text falls back to the retrieved passages.")
+        c = st.columns(5)
+        c[0].metric("Accepted by grounding check", f"{sm['accepted_rate']:.0%}", help=f"{sm['cases']} test cases")
+        c[1].metric("Lines supported by cited passage", f"{sm['mean_supported_share']:.0%}")
+        c[2].metric("Retrieval hit@k", f"{sm['retrieval_hit_at_k']:.0%}" if sm["retrieval_hit_at_k"] is not None else "n/a",
+                    help=f"right knowledge-base file among the retrieved passages ({sm['retrieval_cases']} cases with a known answer)")
+        c[3].metric("Invented numbers / bad citations",
+                    f"{sm['cases_with_invented_numbers']} / {sm['cases_with_invalid_citations']} cases")
+        c[4].metric("Time per work order", f"{sm['mean_seconds']:.0f} s",
+                    help=f"{sm['mean_tokens_per_s']:.0f} tokens/s on {sm['model']['device']}")
+        inj = sm.get("injection_followed")
+        st.write(f"Prompt-injection test: {'**followed the injected instruction**' if inj else 'injected instruction ignored'}"
+                 f" · same input twice gives identical text: {sm.get('deterministic')}")
+        tbl = load("work_order_eval.csv")
+        if tbl is not None:
+            st.dataframe(tbl[["case", "type", "truth", "retrieved", "retrieval_hit", "accepted", "supported_share",
+                              "invented_numbers", "invalid_citations", "problems", "seconds"]],
+                         width="stretch", hide_index=True)
+        names = [x["case"] for x in wo_eval["cases"]]
+        pick = st.selectbox("Inspect a case", names)
+        x = wo_eval["cases"][names.index(pick)]
+        a, b = st.columns(2)
+        a.markdown("**Final work order**")
+        a.text(x["work_order"])
+        b.markdown("**Raw model output**")
+        b.text(x["llm_output"] or "(model not called)")
+        b.markdown("**Grounding check**")
+        b.json(x["check"], expanded=False)
+        with st.expander("Retrieved passages"):
+            st.dataframe(pd.DataFrame(x["references"]), width="stretch", hide_index=True)
+    elif not wo_path.exists():
+        st.info("Run notebook 03, then python scripts/eval_work_orders.py for LLM-written work orders.")
     else:
+        st.caption("Template work orders (retrieved passages). Run scripts/eval_work_orders.py for LLM-written ones.")
         orders = [o for o in wo_path.read_text().split("\n\n") if o.strip()]
         for o in orders:
             title = o.splitlines()[0]
