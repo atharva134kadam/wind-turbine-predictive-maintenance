@@ -1,4 +1,4 @@
-"""Download the notebook results from Google Drive into ./reports (for the dashboard).
+"""Download the notebook results from Google Drive into ./reports (for the WindPM web app).
 
     python scripts/fetch_reports.py                 # default: the team's shared reports folder
     python scripts/fetch_reports.py <folder-link>   # any Drive folder shared as "anyone with the link"
@@ -30,8 +30,8 @@ def main():
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.move(str(f), dest)
     shutil.rmtree(tmp)
-    print(f"{len(files)} files in {out}. Start the dashboard with:\n"
-          f"  streamlit run src/windpm/dashboard/app.py -- --reports reports")
+    print(f"{len(files)} files in {out}. Start the web app with:\n"
+          f"  python -m windpm.app --reports {out}")
 
 
 if __name__ == "__main__":

@@ -65,7 +65,7 @@ def check(text: str, passages: list[str], facts_text: str = "", min_support: flo
     if invalid:
         problems.append(f"cites non-existent references {invalid}")
     if bl and supported_share < min_supported_share:
-        problems.append(f"only {supported_share:.0%} of bullets supported by the cited passage")
+        problems.append(f"only {supported_share:.0%} of lines supported by the cited passage")
     if invented:
         problems.append(f"numbers not in references or inputs: {invented}")
     if "SAFETY" not in [p.upper() for p in present]:

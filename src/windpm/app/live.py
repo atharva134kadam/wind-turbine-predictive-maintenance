@@ -1,4 +1,4 @@
-"""Live end-to-end pipeline for the dashboard demo (no precomputed scores).
+"""Live end-to-end pipeline (no precomputed scores), used by the web app.
 
 raw CARE SCADA rows -> cleaning + per-turbine scaling -> LSTM autoencoder (trained weights from
 notebook 01) -> normalised per-sensor error -> anomaly score, threshold, persistence -> CARE

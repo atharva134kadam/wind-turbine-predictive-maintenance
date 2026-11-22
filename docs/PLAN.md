@@ -50,8 +50,8 @@ and produce the actual numbers that Section VIII (Results & Evaluation) currentl
 - [ ] LLM generates structured work order (fault, evidence/SHAP sensors, RUL, steps, parts, safety)
 - [ ] Evaluate: retrieval hit-rate on a small Q&A set, manual review of 20 work orders
 
-## Phase 8 — Dashboard & integration (Week 12) · `src/windpm/dashboard/`
-- [ ] Streamlit app: turbine selector, anomaly score plot + threshold, SHAP bar chart, fault class, RUL with PI, schedule table, assistant chat
+## Phase 8 — Web app & integration (Week 12) · `src/windpm/app/`
+- [x] WindPM web app (FastAPI + JS): fleet overview, live turbine analysis, planner, diagnostics, validation, trust & safety
 - [ ] Single `make pipeline` / CLI entry that runs data → models → reports
 
 ## Phase 9 — Paper update (Weeks 13–14)

@@ -11,7 +11,7 @@ CARE, MODEL, SCORES = ROOT / "data/raw/care", ROOT / "reports/lstm_ae_farmA.pt",
 
 @pytest.mark.skipif(not (CARE.exists() and MODEL.exists() and SCORES.exists()), reason="needs CARE data + trained model")
 def test_live_scoring_matches_notebook_and_detects_injected_fault():
-    from windpm.dashboard.live import decision_at, load_setup, plan_visit, score_event
+    from windpm.app.live import decision_at, load_setup, plan_visit, score_event
     setup = load_setup(CARE, MODEL)
     saved = pd.read_csv(SCORES, parse_dates=["time"])
     for e in (0, 3):

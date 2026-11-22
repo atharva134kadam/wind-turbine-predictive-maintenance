@@ -7,9 +7,10 @@ matplotlib
 torch
 shap
 pulp>=2.7,<4  # PuLP 4 changed the variable API and ships no solver
-streamlit
-plotly
+fastapi>=0.110  # web app API (python -m windpm.app)
+uvicorn
 h5py
 transformers>=4.45,<5  # local LLM for work orders (Qwen2.5-Instruct)
 gdown  # scripts/fetch_reports.py
 pytest
+httpx  # FastAPI test client

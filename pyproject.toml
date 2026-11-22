@@ -13,4 +13,4 @@ dependencies = ["pulp>=2.7,<4"]
 where = ["src"]
 
 [tool.setuptools.package-data]
-windpm = ["rag/kb/*.md"]
+windpm = ["rag/kb/*.md", "app/static/*.html", "app/static/css/*.css", "app/static/js/*.js", "app/static/js/pages/*.js", "app/static/vendor/*.js"]
