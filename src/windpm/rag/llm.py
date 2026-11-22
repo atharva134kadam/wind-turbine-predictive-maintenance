@@ -23,9 +23,13 @@ class LocalLLM:
         self.n_params = sum(p.numel() for p in self.model.parameters())
         self.last_stats: dict = {}
 
-    def chat(self, system: str, user: str) -> str:
+    def chat(self, system: str, user: str, examples: list[tuple[str, str]] = ()) -> str:
+        """examples: (user, assistant) pairs shown before the real request (few-shot prompting)."""
         import torch
-        msgs = [{"role": "system", "content": system}, {"role": "user", "content": user}]
+        msgs = [{"role": "system", "content": system}]
+        for u, a in examples:
+            msgs += [{"role": "user", "content": u}, {"role": "assistant", "content": a}]
+        msgs.append({"role": "user", "content": user})
         ids = self.tok.apply_chat_template(msgs, add_generation_prompt=True, return_tensors="pt").to(self.device)
         t0 = time.time()
         with torch.no_grad():

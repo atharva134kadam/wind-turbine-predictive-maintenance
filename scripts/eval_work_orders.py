@@ -29,8 +29,10 @@ def main():
     ap.add_argument("--farm", default="A")
     ap.add_argument("--model", default=None, help="Hugging Face model id (default Qwen/Qwen2.5-1.5B-Instruct)")
     ap.add_argument("--k", type=int, default=4, help="passages retrieved per work order")
+    ap.add_argument("--zero-shot", action="store_true", help="no worked example in the prompt (ablation)")
+    ap.add_argument("--tag", default="", help="suffix for the output files, e.g. _v1")
     a = ap.parse_args()
-    run(a.reports, a.farm, a.model, a.k)
+    run(a.reports, a.farm, a.model, a.k, few_shot=not a.zero_shot, tag=a.tag)
 
 
 if __name__ == "__main__":

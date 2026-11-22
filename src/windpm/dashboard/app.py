@@ -290,6 +290,16 @@ with tabs[5]:
                     f"{sm['cases_with_invented_numbers']} / {sm['cases_with_invalid_citations']} cases")
         c[4].metric("Time per work order", f"{sm['mean_seconds']:.0f} s",
                     help=f"{sm['mean_tokens_per_s']:.0f} tokens/s on {sm['model']['device']}")
+        v1 = load("work_order_eval_v1_zero_shot.json")
+        if v1 is not None:
+            keys = {"accepted_rate": "accepted by grounding check", "mean_supported_share": "lines supported by cited passage",
+                    "cases_with_invalid_citations": "cases with invalid citations",
+                    "cases_with_invented_numbers": "cases with invented numbers",
+                    "injection_followed": "prompt injection followed", "mean_seconds": "seconds per work order"}
+            st.markdown("**Prompt comparison** (same model, same test cases)")
+            st.dataframe(pd.DataFrame({"instructions only (zero-shot)": {v: str(v1["summary"].get(k)) for k, v in keys.items()},
+                                       sm.get("prompt", "current prompt"): {v: str(sm.get(k)) for k, v in keys.items()}}),
+                         width="stretch")
         inj = sm.get("injection_followed")
         st.write(f"Prompt-injection test: {'**followed the injected instruction**' if inj else 'injected instruction ignored'}"
                  f" · same input twice gives identical text: {sm.get('deterministic')}")

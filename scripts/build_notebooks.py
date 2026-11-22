@@ -447,11 +447,12 @@ retrieved passages are shown instead.
 
 Test suite: every SCADA fault and false alarm, each vibration fault class, and edge cases (no
 information, a fault the knowledge base does not cover, a prompt-injection attempt, imminent failure).
-Time: ~2-5 min on GPU, ~30-40 min on CPU. Set `RUN_LLM = False` to skip.""",
+Time: ~2-5 min on GPU, ~30-40 min on CPU. Set `RUN_LLM = False` to skip. Measured on a laptop (1.5B, Apple GPU): ~14 s per work order.""",
     '''RUN_LLM = True
+LLM_MODEL = "Qwen/Qwen2.5-1.5B-Instruct"   # on a GPU you can try "Qwen/Qwen2.5-3B-Instruct" or "Qwen/Qwen2.5-7B-Instruct"
 if RUN_LLM:
     from windpm.rag.evaluate import run as eval_work_orders
-    wo_summary = eval_work_orders(OUT, FARM)      # writes work_order_eval.json/.csv and work_orders_llm_farm{FARM}.txt
+    wo_summary = eval_work_orders(OUT, FARM, LLM_MODEL)      # writes work_order_eval.json/.csv and work_orders_llm_farm{FARM}.txt
     print(open(f"{OUT}/work_orders_llm_farm{FARM}.txt").read()[:3000])''',
 ]
 
