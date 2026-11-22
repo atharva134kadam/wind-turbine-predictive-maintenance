@@ -41,10 +41,20 @@ Dashboard:
 python scripts/fetch_reports.py          # downloads the shared Drive results folder into ./reports
 streamlit run src/windpm/dashboard/app.py -- --reports reports
 ```
-Tabs: overview (headline numbers), anomaly detection (model comparison, per-event results, score
-timeline, SHAP sensors), fault diagnosis (CNN, spectral + random forest, their average, autoencoder; confusion matrices, channel importance),
-remaining useful life (alarm-gated estimate vs truth, CQR baseline), maintenance scheduling
-(realised cost per policy and fleet, sensitivity, example plan with outcomes) and work orders.
+The tabs follow the course outcomes:
+
+| Tab | Content |
+|---|---|
+| CO1 · Problem & approach | problem, users, objectives, input → output, technique selection, references, headline numbers |
+| CO2 · Data & models | datasets (size, licence), preprocessing, sample processed data, architecture diagram, model configuration and parameter counts |
+| CO3 · Anomaly detection / Fault diagnosis / RUL / Scheduling / Work orders | metrics with definitions, baselines, confusion matrices, interval coverage, realised costs, sensitivity, LLM grounding evaluation |
+| CO4 · Reliability & responsible AI | objectives met or not, failure cases, robustness checks, risks and mitigations |
+| CO5 · Live demo | runs the trained LSTM on raw SCADA data → alarm → RUL → MILP plan → work order (template or local LLM), with a sensor-fault injection test and timing per step |
+
+The live demo needs the CARE farm A data in `data/raw/care` (downloaded by notebook 01, or
+`python -c "from windpm.data.care import download_care; download_care('data/raw/care', farms=('A',))"`)
+and `reports/lstm_ae_farmA.pt`. LLM work orders need `transformers` and the Qwen2.5-1.5B-Instruct
+weights (downloaded automatically on first use, ~3 GB); `python scripts/eval_work_orders.py` runs the evaluation.
 
 ## Results (CARE wind farm A, Fraunhofer LBF)
 

@@ -1,7 +1,8 @@
-"""Streamlit dashboard over the notebook outputs (notebooks 01, 02, 03).
+"""Streamlit dashboard, organised by the course outcomes (CO1-CO5).
 
-Download the Drive folder ``MyDrive/windpm/reports`` into ./reports, then:
+Download the Drive folder ``MyDrive/windpm/reports`` into ./reports (python scripts/fetch_reports.py), then:
     streamlit run src/windpm/dashboard/app.py -- --reports reports
+The live demo additionally needs the CARE farm A data in data/raw/care (--care) and reports/lstm_ae_farmA.pt.
 """
 import argparse
 import json
@@ -16,6 +17,7 @@ import streamlit as st
 ap = argparse.ArgumentParser()
 ap.add_argument("--reports", default="reports")
 ap.add_argument("--farm", default="A")
+ap.add_argument("--care", default="data/raw/care", help="CARE data folder (for the live demo)")
 args, _ = ap.parse_known_args()
 R, FARM = Path(args.reports), args.farm
 CRIT_THRESHOLD = 72  # event-level alarm rule used in notebooks 01 and 03
@@ -37,6 +39,49 @@ def alarm_table(scores, events):
     alarms = first_alarm_times(scores, events, CRIT_THRESHOLD)
     loo, _ = loo_evaluate(alarms, 0.10)
     return alarms, loo
+
+
+@st.cache_resource
+def live_setup(care_dir, model_path):
+    from windpm.dashboard.live import load_setup
+    try:
+        return load_setup(care_dir, model_path, FARM), None
+    except Exception as e:  # data or model missing: the live tab explains what to do
+        return None, str(e)
+
+
+@st.cache_data(show_spinner="Running the pipeline on the raw data ...")
+def live_score(_setup, event_id, fault):
+    from windpm.dashboard.live import score_event
+    return score_event(_setup, event_id, fault)
+
+
+@st.cache_data
+def sample_event(_setup):
+    from windpm.data.care import prepare_event
+    return prepare_event(_setup.farm, 0, _setup.raw_columns)
+
+
+@st.cache_resource
+def retriever():
+    from windpm.rag.assistant import Retriever, load_chunks
+    return Retriever(load_chunks())
+
+
+def llm_available() -> bool:
+    try:
+        import transformers  # noqa: F401
+        from huggingface_hub import try_to_load_from_cache
+        from windpm.rag.llm import DEFAULT_MODEL
+        return isinstance(try_to_load_from_cache(DEFAULT_MODEL, "config.json"), str)
+    except Exception:
+        return False
+
+
+@st.cache_resource(show_spinner="Loading the local LLM ...")
+def local_llm():
+    from windpm.rag.llm import LocalLLM
+    return LocalLLM()
 
 
 DIAG_MODELS = {"cnn": "1D CNN", "spectral": "Spectral + RF", "ensemble": "CNN + spectral (avg)", "ae": "AE + LogReg"}
@@ -68,8 +113,22 @@ if scores is None and diag is None:
     st.error(f"No results in {R.resolve()}. Download your Drive folder windpm/reports here.")
     st.stop()
 
-tabs = st.tabs(["Overview", "Anomaly detection", "Fault diagnosis", "Remaining useful life",
-                "Maintenance scheduling", "Work orders"])
+from windpm.dashboard import sections as sec  # noqa: E402
+
+setup, setup_error = live_setup(args.care, str(R / f"lstm_ae_farm{FARM}.pt"))
+alarms = loo = None
+if scores is not None and events is not None:
+    alarms, loo = alarm_table(scores, events)
+ctx = {"R": R, "events": events, "scores": scores, "per_event": per_event, "diag": diag, "rul_m": rul_m,
+       "sens": sens, "wo_eval": load("work_order_eval.json"), "alarms": alarms, "loo": loo,
+       "setup": setup, "setup_error": setup_error, "sample_event": lambda: sample_event(setup),
+       "score_event": lambda e, f: live_score(setup, e, f), "retriever": retriever, "llm_available": llm_available(),
+       "llm_work_order": lambda t, sensors, r: __import__("windpm.rag.assistant", fromlist=["x"]).llm_work_order(
+           t, None, sensors, r, retriever(), local_llm())}
+
+tabs = st.tabs(["CO1 · Problem & approach", "CO2 · Data & models", "CO3 · Anomaly detection", "CO3 · Fault diagnosis",
+                "CO3 · Remaining useful life", "CO3 · Maintenance scheduling", "CO3 · Work orders (GenAI)",
+                "CO4 · Reliability & responsible AI", "CO5 · Live demo"])
 
 # ---------------------------------------------------------------- overview
 with tabs[0]:
@@ -97,24 +156,19 @@ with tabs[0]:
             r2f = t.get("Run-to-failure", np.nan)
             c[3].metric("Scheduling · cost per 30 days (realistic fleet)", fmt_eur(milp),
                         delta=f"{(milp - r2f) / r2f:+.0%} vs run-to-failure", delta_color="inverse")
-    st.markdown("""
-| Module | Data | Method | Output |
-|---|---|---|---|
-| Anomaly detection | CARE SCADA, farm A (22 events: 12 faults, 10 normal) | LSTM autoencoder, per-sensor normalised error, persistence + criticality alarm | anomaly score, alarms, lead time |
-| Explanation | same | Kernel SHAP on the anomaly score | top sensors per fault |
-| Fault diagnosis | LBF vibration test rig, 6 classes, 21 accelerometers | 1D CNN, spectral/envelope features + random forest, their average, conv. autoencoder + logistic regression; split by recording | fault class |
-| Remaining useful life | anomaly scores | alarm-gated lead time + conformal 90 % interval (baseline: health-indicator CQR) | RUL with interval |
-| Scheduling | RUL + synthetic wind forecast | MILP (crews, weather windows), scored on true failure times | maintenance plan, cost |
-| Work orders (generative AI) | maintenance knowledge base | TF-IDF retrieval + local LLM (Qwen2.5-Instruct) with citations + automatic grounding check | grounded work orders |
-""")
-    st.info("Caveats: the CARE score is our approximation of the benchmark metric; fault diagnosis is tested on one "
-            "held-out recording per class and was trained on CPU with reduced settings; costs and wind forecast are assumed.")
+    st.info("Caveats: the CARE score is our approximation of the benchmark metric; fault diagnosis is tested on held-out "
+            "recordings of one test rig; costs and wind forecast are assumed. Details in CO4.")
+    sec.render_problem(ctx)
+
+with tabs[1]:
+    sec.render_data(ctx)
 
 # ---------------------------------------------------------------- anomaly detection
-with tabs[1]:
+with tabs[2]:
     if scores is None:
         st.info("Run notebook 01.")
     else:
+        sec.metric_definitions(["CARE score", "Coverage", "Accuracy (normal events)", "Earliness", "Reliability", "Lead time"])
         if am is not None:
             st.subheader("Model comparison")
             def _fmt(v):
@@ -152,10 +206,11 @@ with tabs[1]:
                             .update_layout(margin=dict(t=10), yaxis_title=None), width="stretch")
 
 # ---------------------------------------------------------------- fault diagnosis
-with tabs[2]:
+with tabs[3]:
     if diag is None:
         st.info("Run notebook 02.")
     else:
+        sec.metric_definitions(["Macro-F1", "Recall per class"])
         classes = diag["classes"]
         models = {n: diag[k] for k, n in DIAG_MODELS.items() if k in diag}
         for col, (n, r) in zip(st.columns(len(models)), models.items()):
@@ -190,7 +245,8 @@ with tabs[2]:
         st.caption(f"Channels: {', '.join(diag['channels'])}")
 
 # ---------------------------------------------------------------- RUL
-with tabs[3]:
+with tabs[4]:
+    sec.metric_definitions(["MAE / RMSE", "Interval coverage"])
     if rul_m is not None:
         st.subheader("RUL accuracy")
         st.dataframe(rul_m, width="stretch")
@@ -225,10 +281,11 @@ with tabs[3]:
                        "(intervals cover most of the 30-day range), which is why the alarm-gated estimate is used.")
 
 # ---------------------------------------------------------------- scheduling
-with tabs[4]:
+with tabs[5]:
     if costs is None:
         st.info("Run notebook 03.")
     else:
+        sec.metric_definitions(["Realised cost"])
         st.subheader("Average realised cost per 30-day horizon (30 random scenarios)")
         long = costs.stack(level=0, future_stack=True)
         long.index.names = ["policy", "fleet"]
@@ -272,9 +329,10 @@ with tabs[4]:
         st.caption("Empty RUL = no alarm at the decision time (treated as healthy). true_rul_h = inf: the turbine does not fail.")
 
 # ---------------------------------------------------------------- work orders
-with tabs[5]:
+with tabs[6]:
     wo_eval = load("work_order_eval.json")
     if wo_eval is not None:
+        sec.metric_definitions(["Grounding (work orders)", "Retrieval hit@k"])
         sm = wo_eval["summary"]
         st.caption(f"Retrieval-augmented generation: TF-IDF retrieval over the maintenance knowledge base "
                    f"({sm['knowledge_base']['chunks']} passages, top {sm['knowledge_base']['k']}) → "
@@ -329,3 +387,10 @@ with tabs[5]:
             title = o.splitlines()[0]
             with st.expander(title, expanded=True):
                 st.text(o)
+
+# ---------------------------------------------------------------- CO4 / CO5
+with tabs[7]:
+    sec.render_reliability(ctx)
+
+with tabs[8]:
+    sec.render_live(ctx)
