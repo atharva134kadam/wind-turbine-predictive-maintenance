@@ -14,3 +14,4 @@ reports/*
 .env
 *.egg-info/
 reports_download/
+.vercel
