@@ -1,5 +1,5 @@
 // Turbine detail: live inference on raw SCADA data, explanation, RUL, plan, AI work order, scenario simulator.
-import { api } from "../api.js";
+import { api, OFFLINE_MSG, STATIC } from "../api.js";
 import { axis, base, mount, tokens } from "../charts.js";
 import { go, state, topbar } from "../app.js";
 import { truthToggle } from "./fleet.js";
@@ -30,7 +30,8 @@ export async function render(root, args, ctx) {
   const id = Number(args[0]);
   const inj = scenarios.get(id) || null;
   const rerender = () => { root.replaceChildren(); render(root, args, ctx); };
-  const simBtn = h("button", { class: "btn", onclick: () => simPanel.toggleAttribute("hidden") }, icon("flask"), "Scenario simulator");
+  const simBtn = h("button", { class: "btn", title: STATIC ? OFFLINE_MSG : "Inject a sensor drift and re-run the pipeline",
+    onclick: () => (STATIC ? toast(OFFLINE_MSG, 6000) : simPanel.toggleAttribute("hidden")) }, icon("flask"), "Scenario simulator");
   topbar(`Turbine case ${id}`, "Live inference on raw SCADA data",
     h("button", { class: "btn", onclick: () => go("fleet") }, icon("back"), "Fleet"), truthToggle(rerender), simBtn);
   const simPanel = h("div", { hidden: true });
@@ -51,7 +52,8 @@ export async function render(root, args, ctx) {
   let i = T - 1;
   if (!inj && state.p < 1) i = Math.round(state.p * (T - 1));   // open at the fleet replay position
   topbar(`WT-${String(d.asset).padStart(2, "0")} · case ${d.id}`,
-    `Live inference on raw SCADA data · LSTM autoencoder, ${d.sensors.length} signals · computed in ${fmt.n(d.served_in_s, 1)} s`,
+    STATIC ? `LSTM autoencoder on the raw SCADA data, ${d.sensors.length} signals · results pre-computed for the online version`
+      : `Live inference on raw SCADA data · LSTM autoencoder, ${d.sensors.length} signals · computed in ${fmt.n(d.served_in_s, 1)} s`,
     h("button", { class: "btn", onclick: () => go("fleet") }, icon("back"), "Fleet"), truthToggle(rerender), simBtn);
 
   // ---------------------------------------------------------------- simulator panel
@@ -204,9 +206,9 @@ export async function render(root, args, ctx) {
   woCard.append(card({ title: "Work order", sub: "Retrieval from the maintenance manual · optional local LLM with citations and an automatic grounding check",
     right: h("div", { style: { display: "flex", gap: "8px" } }, draftBtn, aiBtn) }, woBody));
   async function makeWO(useLLM) {
-    if (d.alarm_index === null || i < d.alarm_index) { toast("No alarm at the selected time, so no work order is needed."); return; }
+    if (d.alarm_index === null || (!STATIC && i < d.alarm_index)) { toast("No alarm at the selected time, so no work order is needed."); return; }
     draftBtn.disabled = aiBtn.disabled = true;
-    woBody.replaceChildren(h("div", { class: "muted" }, h("span", { class: "spin" }), useLLM ? "  Generating with the local LLM (first use loads the model, about a minute)…" : "  Retrieving procedures…"));
+    woBody.replaceChildren(h("div", { class: "muted" }, h("span", { class: "spin" }), useLLM && !STATIC ? "  Generating with the local LLM (first use loads the model, about a minute)…" : "  Retrieving procedures…"));
     try {
       const o = await api.post(`/api/turbines/${id}/work-order`, { index: i, use_llm: useLLM, inject: inj });
       woBody.replaceChildren(renderWO(o));
@@ -217,7 +219,7 @@ export async function render(root, args, ctx) {
   aiBtn.onclick = () => makeWO(true);
 
   // ---------------------------------------------------------------- timing
-  root.append(card({ title: "Pipeline timing", sub: "Measured for this request on this machine" },
+  root.append(card({ title: "Pipeline timing", sub: STATIC ? "Measured when the results were computed (laptop CPU)" : "Measured for this request on this machine" },
     table([{ label: "Step", key: "k" }, { label: "Seconds", key: "v", align: "r", num: true }],
       Object.entries(d.timings).sort().map(([k, v]) => ({ k: k.replace(/^\d /, ""), v: fmt.n(v, 3) })))));
 
@@ -240,6 +242,7 @@ export async function render(root, args, ctx) {
 }
 
 export function renderWO(o) {
+  const note = o.note ? h("div", { style: { marginBottom: "10px" } }, banner("info", o.note)) : null;
   const facts = h("dl", { class: "kv", style: { marginBottom: "12px" } },
     h("dt", {}, "Priority"), h("dd", {}, o.priority),
     h("dt", {}, "Remaining useful life"), h("dd", { class: "num" }, o.rul ? fmt.rul(o.rul) : "–"),
@@ -261,7 +264,7 @@ export function renderWO(o) {
       const parts = txt.split(/(\[\d+\])/g);
       return parts.map((p) => /^\[\d+\]$/.test(p) ? h("span", { class: "cite" }, p.slice(1, -1)) : p);
     };
-    return h("div", {},
+    return h("div", {}, note,
       h("div", { style: { display: "flex", gap: "8px", alignItems: "center", marginBottom: "10px" } }, pill("passed"),
         h("span", { class: "muted small" }, `${o.model} · ${fmt.n(o.seconds, 1)} s · ${o.check.n_bullets} lines, ${fmt.pct(o.check.supported_share)} supported by the cited passage`)),
       facts,
@@ -269,7 +272,7 @@ export function renderWO(o) {
         h("ul", {}, s.items.map((it) => h("li", {}, withCites(it)))))),
       refs);
   }
-  return h("div", {},
+  return h("div", {}, note,
     o.mode === "llm"
       ? h("div", { style: { marginBottom: "10px" } }, banner("warn", h("b", {}, "AI text rejected by the grounding check: "),
           (o.check.problems || []).join("; "), ". The procedures below are the manual passages themselves, so nothing unverified reaches the technician."),

@@ -1,11 +1,11 @@
 // Fleet overview: status of every monitored turbine at the replay position.
-import { api } from "../api.js";
+import { api, STATIC } from "../api.js";
 import { go, save, state, topbar } from "../app.js";
 import { banner, card, fmt, h, icon, kpi, pill, sparkline, table } from "../ui.js";
 
 export function replayControl(onChange) {
   const val = h("span", { class: "val num" }, `${Math.round(state.p * 100)} %`);
-  const input = h("input", { type: "range", min: 0, max: 100, step: 1, value: Math.round(state.p * 100),
+  const input = h("input", { type: "range", min: 0, max: 100, step: STATIC ? 5 : 1, value: Math.round(state.p * 100),
     "aria-label": "Replay position in the historical record",
     oninput: (e) => { val.textContent = `${e.target.value} %`; },
     onchange: (e) => { state.p = Number(e.target.value) / 100; save(); onChange(); } });

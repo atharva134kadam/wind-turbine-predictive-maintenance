@@ -1,0 +1,4 @@
+# Only the pre-built static site is deployed (python scripts/export_site.py builds it)
+/*
+!/site
+!/vercel.json

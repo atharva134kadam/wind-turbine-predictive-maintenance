@@ -62,6 +62,16 @@ and `reports/lstm_ae_farmA.pt`; without them the other pages still work. AI work
 `transformers` and the Qwen2.5-1.5B-Instruct weights (downloaded automatically on first use, ~3 GB);
 `python scripts/eval_work_orders.py` runs the work-order evaluation.
 
+### Online version (Vercel)
+
+`python scripts/export_site.py` builds a static copy of the app into `site/`: the same service code
+pre-computes every view (fleet and planner at replay positions 0-100 % in 5 % steps, the inference result
+of all 22 turbines, work orders at each alarm) and the single-turbine plan runs in the browser
+(`static/js/plan.js`, identical to the MILP for one turbine, see `tests/test_static_site.py`).
+`vercel.json` serves `site/` without a build step; every push to `main` redeploys. Live inference on
+new data, the scenario simulator and on-demand AI generation need PyTorch and the LLM, so they run only
+in the on-premises server (`python -m windpm.app`). Re-run the export after new notebook results.
+
 ## Results (CARE wind farm A, Fraunhofer LBF)
 
 Numbers from the Colab runs saved in `MyDrive/windpm/reports` (re-running retrains the models, so

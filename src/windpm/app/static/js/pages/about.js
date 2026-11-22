@@ -1,5 +1,5 @@
 // How it works: problem, users, data, architecture, models, configuration, references.
-import { api } from "../api.js";
+import { api, STATIC } from "../api.js";
 import { topbar } from "../app.js";
 import { card, fmt, h, table } from "../ui.js";
 
@@ -57,7 +57,8 @@ export async function render(root, _args, ctx) {
         .map(([b, s]) => h("div", { class: "step" }, h("b", {}, b), h("span", {}, s)))),
     h("div", { class: "muted small", style: { marginTop: "8px" } },
       "Software: Python, PyTorch, scikit-learn, SHAP, PuLP (CBC solver), Hugging Face transformers, FastAPI; web interface in plain HTML/CSS/JavaScript with Apache ECharts. Models are trained in Jupyter notebooks (Google Colab); the app serves them through a JSON API (",
-      h("a", { href: "/api/docs", target: "_blank" }, "API docs"), ").")));
+      STATIC ? "available on the on-premises server" : h("a", { href: "/api/docs", target: "_blank" }, "API docs"), ").",
+      STATIC ? " This online version serves pre-computed results of the same pipeline; live inference, the scenario simulator and on-demand AI generation run on the on-premises server." : null)));
 
   root.append(card({ title: "Data", flush: true }, table([
     { label: "Dataset", render: (d) => h("b", {}, d.name) }, { label: "Type", key: "kind" }, { label: "Size", key: "size" },

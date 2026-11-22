@@ -1,5 +1,5 @@
 // WindPM single-page app: hash router, layout, global state.
-import { api } from "./api.js";
+import { api, STATIC } from "./api.js";
 import { disposeAll } from "./charts.js";
 import { h, icon, errorBox, loading } from "./ui.js";
 
@@ -49,10 +49,10 @@ function renderFoot() {
     || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
   foot.replaceChildren(
     row("Data", true, `Wind farm ${m.farm} · ${m.turbines} turbines`),
-    row("Live inference", m.live_inference, m.live_inference ? "on" : "off"),
-    row("AI assistant", m.llm_available, m.llm_available ? "local LLM" : "not installed"),
+    STATIC ? row("Mode", true, "online · recorded data") : row("Live inference", m.live_inference, m.live_inference ? "on" : "off"),
+    row("AI assistant", m.llm_available, STATIC ? "pre-generated" : m.llm_available ? "local LLM" : "not installed"),
     h("div", { class: "row", style: { marginTop: "8px" } },
-      h("a", { href: "/api/docs", target: "_blank", style: { color: "var(--nav-ink)" } }, "API docs"),
+      STATIC ? h("span", {}) : h("a", { href: "/api/docs", target: "_blank", style: { color: "var(--nav-ink)" } }, "API docs"),
       h("button", { class: "btn sm", style: { background: "transparent", color: "var(--nav-ink)", borderColor: "rgba(255,255,255,.15)" },
         title: "Switch light/dark theme",
         onclick: () => {
