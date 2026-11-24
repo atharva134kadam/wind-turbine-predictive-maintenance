@@ -7,6 +7,7 @@ import { banner, card, disclose, fmt, h, icon, pill, table, toast } from "../ui.
 
 const scenarios = new Map();          // turbine id -> {sensor, magnitude, start}
 const CRIT = 72;
+const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
 const parseT = (s) => Date.parse(String(s).replace(" ", "T"));   // Safari needs the ISO "T"
 
 function query(inj) {
@@ -52,8 +53,8 @@ export async function render(root, args, ctx) {
   let i = T - 1;
   if (!inj && state.p < 1) i = Math.round(state.p * (T - 1));   // open at the fleet replay position
   topbar(`WT-${String(d.asset).padStart(2, "0")} · case ${d.id}`,
-    STATIC ? `LSTM autoencoder on the raw SCADA data, ${d.sensors.length} signals · results pre-computed for the online version`
-      : `Live inference on raw SCADA data · LSTM autoencoder, ${d.sensors.length} signals · computed in ${fmt.n(d.served_in_s, 1)} s`,
+    STATIC ? `${cap(d.detector || "detector")} on the raw SCADA data · results pre-computed for the online version`
+      : `Live inference on raw SCADA data · ${d.detector || "detector"} · computed in ${fmt.n(d.served_in_s, 1)} s`,
     h("button", { class: "btn", onclick: () => go("fleet") }, icon("back"), "Fleet"), truthToggle(rerender), simBtn);
 
   // ---------------------------------------------------------------- simulator panel
@@ -89,7 +90,9 @@ export async function render(root, args, ctx) {
 
   root.append(h("div", { class: "grid g-main-side" },
     h("div", { class: "grid", style: { alignContent: "start" } },
-      card({ title: "Anomaly score", sub: "Reconstruction error of the LSTM autoencoder relative to this turbine's normal behaviour (log scale)",
+      card({ title: "Anomaly score", sub: d.detector === "normal behaviour model"
+        ? "How much hotter or colder the components run than their operating conditions explain, relative to this turbine's normal (log scale)"
+        : "Reconstruction error relative to this turbine's normal behaviour (log scale)",
         right: h("div", { class: "legend" }, h("span", {}, h("i", { style: { background: "var(--series-1)" } }), "score"),
           h("span", {}, h("i", { style: { background: "var(--crit)" } }), "alarm threshold"), state.truth && d.truth.fault ? h("span", {}, h("i", { style: { background: "var(--warn)" } }), "recorded fault period") : null) },
         h("div", { style: { display: "flex", alignItems: "center", gap: "12px", marginBottom: "6px" } }, playBtn, scrub,
@@ -167,7 +170,7 @@ export async function render(root, args, ctx) {
 
     const ids = d.top_idx[i], vals = d.top_val[i];
     const mx = Math.max(vals[0], 3);
-    sensorCard.replaceChildren(card({ title: "Contributing signals", sub: "Largest reconstruction errors now, as a multiple of the turbine's normal error level" },
+    sensorCard.replaceChildren(card({ title: "Contributing signals", sub: "Largest deviations from the expected value now, as a multiple of the turbine's normal error level" },
       h("div", { class: "bar-list" }, ids.map((j, k) => h("div", { class: "bar-row" },
         h("div", { class: "top" }, h("span", {}, d.sensors[j].name, h("span", { class: "muted small" }, ` · ${d.sensors[j].id}`)), h("b", { class: "num" }, `${fmt.n(vals[k], 1)}×`)),
         h("div", { class: "track" }, h("div", { class: "fill", style: { width: `${Math.min(100, (vals[k] / mx) * 100)}%`, background: vals[k] > 1 ? "var(--series-1)" : "var(--axis)" } })))))));

@@ -6,7 +6,7 @@ End-to-end predictive maintenance pipeline for wind turbines, implementing the p
 
 | Module | Method | Data |
 |---|---|---|
-| Anomaly detection | LSTM autoencoder; per-sensor error normalised per turbine, top-3 sensors, persistence + CARE criticality alarm (baselines: dense AE, Isolation Forest) | CARE to Compare, wind farm A (SCADA) |
+| Fault detection | Normal behaviour model (GRU predicts 24 temperatures from operating conditions, 3-seed ensemble); per-sensor error normalised per turbine, top-3 sensors, persistence + CARE criticality alarm (compared with LSTM and dense autoencoders, Isolation Forest) | CARE to Compare, wind farm A (SCADA) |
 | Fault diagnosis | 1D CNN vs spectral/envelope features + random forest (and their average) vs convolutional autoencoder + logistic regression, split by recording | Fraunhofer LBF (vibration, 21 accelerometers) |
 | Explainability | Kernel SHAP on the anomaly score; GradientExplainer on the CNN | both |
 | RUL prediction | Alarm-gated lead time with leave-one-event-out conformal 90% interval (baseline: health indicator + conformalized quantile regression) | anomaly scores |
@@ -25,7 +25,7 @@ See [docs/PLAN.md](docs/PLAN.md) for the full project plan and milestones.
 
 | Notebook | What it does | Download | Approx. time |
 |---|---|---|---|
-| `notebooks/01_care_anomaly_detection.ipynb` | LSTM-AE vs Dense-AE vs Isolation Forest, CARE-style metrics, SHAP sensors | ~160 MB (farm A only) | 20–40 min (GPU) |
+| `notebooks/01_care_anomaly_detection.ipynb` | Normal behaviour model (deployed) vs LSTM-AE vs Dense-AE vs Isolation Forest, CARE-style metrics, contributing sensors, SHAP for the LSTM | ~160 MB (farm A only) | 20–40 min (GPU) |
 | `notebooks/02_lbf_fault_diagnosis.ipynb` | 1D CNN vs spectral features + random forest vs autoencoder + LogReg, confusion matrices, channel SHAP / permutation importance | ~4.5 GB (6 recordings per fault folder) | ~3–3.5 h on GPU, mostly the download (the spectral features + forest add ~5 min); on CPU it switches to smaller settings. Zenodo can be slow (~0.4 MB/s seen: 2.5 h) |
 | `notebooks/03_rul_scheduling_assistant.ipynb` | Alarm-gated RUL, MILP schedule vs baselines on realised cost, sensitivity, work orders | — (uses 01's output) | ~5 min (CPU is fine) |
 
@@ -77,17 +77,24 @@ in the on-premises server (`python -m windpm.app`). Re-run the export after new 
 Numbers from the Colab runs saved in `MyDrive/windpm/reports` (re-running retrains the models, so
 anomaly-detection counts can move by one or two events between runs).
 
-**Anomaly detection** (22 events: 12 faults, 10 normal; CARE score is our approximation of the benchmark metric)
+**Fault detection** (22 cases: 12 failures, 10 normal; CARE score is our approximation of the benchmark metric;
+same alarm logic for every detector)
 
-| Model | CARE score | Faults detected | False alarms | Median warning |
+| Detector | CARE score | Failures detected | False alarms | Median warning |
 |---|---|---|---|---|
-| LSTM-AE | 0.59 | 5/12 | 1/10 | 146 h |
-| Dense-AE | 0.63 | 8/12 | 1/10 | 137 h |
+| **Normal behaviour model, 3 seeds (deployed)** | **0.66** | **10/12** | 2/10 | 167 h |
+| LSTM autoencoder | 0.59 | 5/12 | 1/10 | 146 h |
+| Dense autoencoder | 0.63 | 8/12 | 1/10 | 137 h |
 | Isolation Forest | 0.52 | 3/12 | 4/10 | 154 h |
 
-Averaging the LSTM and dense autoencoder scores was tested on a local retrain (same settings) and gave no gain:
-there both models detected the same 6/12 faults. Detected counts vary between training runs (local run: 6/12 for
-both models; Colab run above: 5/12 vs 8/12), so differences of one or two events are within run-to-run noise.
+The normal behaviour model (`src/windpm/anomaly/nbm.py`) predicts each of 24 temperatures from 15 operating
+conditions over the last 6 hours (GRU) and alarms when components run hotter than those conditions explain.
+The autoencoders reconstruct each sensor from the others, so temperatures that drift together explain each
+other away; for most failures the LSTM autoencoder missed, its score was above threshold only 0-7 % of the
+time inside the fault window. The choice was checked with repeated stratified 3-fold cross-validation over
+cases (`scripts/detection_study.py`): held-out 10/12 failures, CARE 0.66; re-tuning the alarm settings did
+not help, so the notebook settings are kept. Each of the three seeds alone detects 10/12. Still missed:
+two hydraulic-group failures. Train locally with `python scripts/train_nbm.py` (~3 min).
 
 **Fault diagnosis** (6 classes, test = 1 held-out recording per class, CPU-reduced settings)
 
@@ -100,26 +107,32 @@ Weak spot: healthy recordings are classified as outer-race damage (healthy recal
 Notebook 02 now also trains spectral/envelope-spectrum features + random forest and the CNN + forest
 average; the table above is from the earlier CPU run and is updated after the GPU run.
 
-**Remaining useful life** (90% interval)
+**Remaining useful life** (90% interval, with the deployed detector)
 
 | Method | MAE | Interval coverage | Interval width |
 |---|---|---|---|
-| Alarm-gated, leave-one-event-out (5 detected faults) | 190 h | 0.60 | 480 h |
-| Health-indicator regression (CQR), baseline | 353 h | 0.95 | 682 h (most of the 30-day range) |
+| Alarm-gated, leave-one-event-out (10 detected failures) | 97 h | 0.70 | 431 h |
+| Health-indicator regression (CQR), baseline | 296 h | 0.89 | 637 h (most of the 30-day range) |
+
+(With the LSTM autoencoder: 190 h error, 0.60 coverage, 5 detected failures.)
 
 **Maintenance scheduling** (average realised cost per 30 days, 30 scenarios; costs and wind are assumptions)
 
 | Policy | Realistic fleet (1–2 failing + 10 healthy) | CARE fleet (12/22 failing) |
 |---|---|---|
-| MILP (alarm-gated RUL) | **€189k** | €1.34M |
+| MILP (alarm-gated RUL) | **€176k** | €1.30M |
 | Run-to-failure | €202k | €1.57M |
 | Fixed: all turbines from day 0 | €265k | **€1.19M** |
 | Fixed: all turbines from day 15 | €353k | €1.69M |
 
-Sensitivity (realistic fleet): the MILP saves 6% vs the best alternative at the base costs, about 2% when
-failures cost €60k, and the advantage vanishes when failures cost €240k or a preventive visit €7.5k
-(then visiting every turbine is as good). Crew count (1–3) does not change it. The limit is detection:
-only about half of the faults raise an alarm.
+Sensitivity (realistic fleet): the MILP is 12.6 % cheaper than the best alternative at the base costs
+(6 % with the LSTM autoencoder) and stays cheaper in every setting tested: 3 % when failures cost €60k,
+10 % at €240k, 10 % with €7.5k visits, 2 % with €30k visits, 11-13 % with 1-3 crews.
+
+**AI work orders** (Qwen2.5-1.5B-Instruct, local; 23 test cases): 13 % of generated texts pass the grounding
+check (0 % without the worked example in the prompt), 39 % of lines are supported by their citation, the right
+manual chapter is retrieved in 72 % of cases, the prompt injection is blocked. With the new detector the
+explaining sensors are all temperatures, which makes retrieval less specific than before (83 %, 23 % accepted).
 
 ## Local setup
 
@@ -140,7 +153,7 @@ configs/            YAML configs (paths, hyperparameters)
 data/raw|processed  datasets (git-ignored)
 src/windpm/
   data/             loaders + preprocessing (SCADA filtering/normalisation, vibration windowing)
-  anomaly/          LSTM autoencoder, thresholding
+  anomaly/          normal behaviour model (deployed), autoencoders, scoring and alarm logic
   diagnosis/        1D CNN, autoencoder, spectral features + random forest
   explain/          SHAP analysis
   rul/              alarm-gated RUL (conformal), health indicator + CQR baseline

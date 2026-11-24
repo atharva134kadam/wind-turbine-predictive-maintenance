@@ -80,13 +80,19 @@ def nb(cells):
 
 
 NB1 = [
-    """md:# 01 · SCADA anomaly detection with an LSTM autoencoder (CARE to Compare)
+    """md:# 01 · SCADA fault detection: normal behaviour model vs autoencoders (CARE to Compare)
 
-Trains one LSTM autoencoder on normal-operation SCADA data of all turbines in a wind farm
-(each turbine scaled with its own normal statistics), scores the prediction period of every
-event by reconstruction error, applies a percentile threshold + persistence rule, and
-evaluates with CARE-style metrics. Baselines: dense autoencoder, Isolation Forest.
-SHAP then ranks the sensors behind each detected anomaly.
+Learns normal operation from the SCADA data of all turbines in a wind farm (each turbine scaled with
+its own normal statistics) and scores the prediction period of every case:
+
+* **Normal behaviour model (deployed):** a GRU predicts every temperature from the operating conditions
+  only (wind, power, speed, load currents, ambient temperature, pitch) over the last 6 hours; 3 seeds
+  averaged. A component running hotter than its operating conditions explain gives a large residual.
+* LSTM autoencoder, dense autoencoder and Isolation Forest as comparison detectors.
+
+All use the same alarm logic (per-sensor normalisation, top-3, threshold, persistence, criticality)
+and CARE-style metrics. The deployed detector was chosen with cross-validation over cases
+(`scripts/detection_study.py`). The sensors behind each alarm are ranked afterwards.
 
 **Run:** Runtime → Change runtime type → GPU, then Runtime → Run all. Downloads only the chosen wind farm (~160 MB for farm A).""",
     SETUP,
@@ -147,8 +153,17 @@ train_autoencoder(dense, rows_tr, rows_va, epochs=max(2, EPOCHS // 2), batch_siz
 sub = rng.choice(len(rows_tr), min(100_000, len(rows_tr)), replace=False)
 iso = IsolationForest(n_estimators=200, random_state=SEED, n_jobs=-1).fit(rows_tr[sub])
 print("baselines trained")''',
+    '''# Deployed detector: normal behaviour model (temperatures from operating conditions), ensemble of 3 seeds
+from windpm.anomaly.nbm import train_ensemble, top_contributors
+t0 = time.time()
+nbm = train_ensemble(events, cols, farm.describe, seeds=(0, 1) if FAST else (0, 1, 2), window=WINDOW,
+                     epochs=2 if FAST else 25)
+nbm.save(f"{OUT}/nbm_farm{FARM}.pt")
+print(f"NBM ensemble trained in {time.time() - t0:.0f}s")''',
     "md:## 3. Evaluate",
-    '''feature_scorers = {   # each returns a reconstruction error per sensor (Isolation Forest: one column)
+    '''DEPLOYED = "NBM"
+feature_scorers = {   # each returns an error per sensor (NBM: per temperature; Isolation Forest: one column)
+    "NBM": nbm.errors,
     "LSTM-AE": lambda X: score_series(lstm, X, WINDOW, per_feature=True),
     "Dense-AE": lambda X: score_series(dense, X, 1, per_feature=True),
     "IsolationForest": lambda X: (-iso.decision_function(X) + 1)[:, None],
@@ -161,15 +176,17 @@ for name, f in feature_scorers.items():
 results = pd.DataFrame(summary)
 results''',
     '''results.to_csv(f"{OUT}/anomaly_metrics_farm{FARM}.csv")
-per_event["LSTM-AE"].to_csv(f"{OUT}/anomaly_per_event_farm{FARM}.csv", index=False)
-scores["LSTM-AE"].to_csv(f"{OUT}/anomaly_scores_farm{FARM}.csv.gz", index=False)
+per_event[DEPLOYED].to_csv(f"{OUT}/anomaly_per_event_farm{FARM}.csv", index=False)
+scores[DEPLOYED].to_csv(f"{OUT}/anomaly_scores_farm{FARM}.csv.gz", index=False)
+per_event["LSTM-AE"].to_csv(f"{OUT}/anomaly_per_event_lstm_farm{FARM}.csv", index=False)      # comparison
+scores["LSTM-AE"].to_csv(f"{OUT}/anomaly_scores_lstm_farm{FARM}.csv.gz", index=False)
 meta = pd.DataFrame([{"event_id": e, "is_anomaly": p.is_anomaly, "event_start": p.event_start,
                       "event_end": p.event_end, "asset_id": farm.event_row(e).get("asset_id"),
                       "description": farm.event_row(e).get("description")} for e, p in events.items()])
 meta.to_csv(f"{OUT}/events_farm{FARM}.csv", index=False)
-per_event["LSTM-AE"].merge(meta[["event_id", "description"]], on="event_id")''',
+per_event[DEPLOYED].merge(meta[["event_id", "description"]], on="event_id")''',
     '''# Anomaly score vs threshold for anomaly events (shaded = labelled anomaly window)
-S = scores["LSTM-AE"]
+S = scores[DEPLOYED]
 an_ids = [e for e, p in events.items() if p.is_anomaly][:6]
 fig, axes = plt.subplots(len(an_ids), 1, figsize=(12, 2.6 * len(an_ids)), squeeze=False)
 for ax, e in zip(axes[:, 0], an_ids):
@@ -180,8 +197,29 @@ for ax, e in zip(axes[:, 0], an_ids):
     ax.set_title(f"Event {e}: {str(farm.event_row(e).get('description',''))[:80]}", fontsize=9)
 axes[0, 0].legend(fontsize=8); plt.tight_layout()
 plt.savefig(f"{OUT}/figures/anomaly_scores_farm{FARM}.png", dpi=150); plt.show()''',
-    "md:## 4. SHAP: which sensors drive each detected anomaly",
-    '''rows = []
+    "md:## 4. Which sensors drive each anomaly",
+    '''# Deployed detector: the score is the mean of the 3 largest normalised residuals, so each temperature's
+# normalised residual is its direct contribution (averaged over the 3 most anomalous moments of the fault window)
+rows = []
+tcols = nbm.target_columns
+for e, p in events.items():
+    if not p.is_anomaly:
+        continue
+    d = scores[DEPLOYED][scores[DEPLOYED].event_id == e].reset_index(drop=True)
+    cand = d.index[d.y & (d.index >= WINDOW - 1)]
+    if len(cand) == 0:
+        continue
+    top = d.loc[cand].nlargest(3, "score").index.to_numpy()
+    Z = nbm.errors(p.X_test) / refs[DEPLOYED][e]
+    for rank, (j, v) in enumerate(top_contributors(Z, top, 5)):
+        rows.append({"event_id": e, "rank": rank + 1, "sensor": tcols[j], "description": farm.describe(tcols[j]),
+                     "shap": v, "event_description": farm.event_row(e).get("description"), "method": "NBM normalised residual"})
+    print(f"event {e} ({farm.event_row(e).get('description')}): top", [r["description"] for r in rows[-5:][:3]])
+shap_df = pd.DataFrame(rows)
+shap_df.to_csv(f"{OUT}/shap_top_sensors_farm{FARM}.csv", index=False)
+shap_df''',
+    '''# Comparison: Kernel SHAP for the LSTM autoencoder (sensors as players)
+rows = []
 for e, p in events.items():
     if not p.is_anomaly:
         continue
@@ -196,14 +234,12 @@ for e, p in events.items():
         rows.append({"event_id": e, "rank": rank + 1, "sensor": cols[j], "description": farm.describe(cols[j]),
                      "shap": float(sv[j]), "event_description": farm.event_row(e).get("description")})
     print(f"event {e} ({farm.event_row(e).get('description')}): top sensors", [farm.describe(cols[j]) for j in np.argsort(-sv)[:3]])
-shap_df = pd.DataFrame(rows)
-shap_df.to_csv(f"{OUT}/shap_top_sensors_farm{FARM}.csv", index=False)
-shap_df''',
+pd.DataFrame(rows).to_csv(f"{OUT}/shap_top_sensors_lstm_farm{FARM}.csv", index=False)''',
     '''if len(shap_df):
     agg = shap_df.groupby("description")["shap"].sum().sort_values().tail(15)
-    agg.plot.barh(figsize=(8, 5), title=f"Farm {FARM}: sensors most often driving anomalies (sum of SHAP)")
+    agg.plot.barh(figsize=(8, 5), title=f"Farm {FARM}: temperatures most often driving alarms (sum of contributions)")
     plt.tight_layout(); plt.savefig(f"{OUT}/figures/shap_summary_farm{FARM}.png", dpi=150); plt.show()
-print(json.dumps(summary["LSTM-AE"], indent=2, default=str))''',
+print(json.dumps(summary[DEPLOYED], indent=2, default=str))''',
     SAVE,
 ]
 

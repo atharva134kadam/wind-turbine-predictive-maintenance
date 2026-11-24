@@ -26,6 +26,8 @@ const DEFS = {
   ],
 };
 const defs = (key) => disclose("Metric definitions", h("dl", { class: "kv" }, DEFS[key].map(([k, v]) => [h("dt", {}, k), h("dd", { style: { fontWeight: 400 } }, v)])));
+const NAME = { NBM: "normal behaviour model", "LSTM-AE": "LSTM autoencoder", "Dense-AE": "dense autoencoder", IsolationForest: "isolation forest" };
+const SHORT = { NBM: "Normal behaviour", "LSTM-AE": "LSTM autoenc.", "Dense-AE": "Dense autoenc.", IsolationForest: "Isolation forest" };
 const ROW_LABEL = {
   CARE_score_approx: "CARE score", "coverage_F0.5": "Coverage (F0.5)", accuracy_normal_events: "Accuracy on normal cases",
   earliness: "Earliness", "reliability_event_F0.5": "Reliability (event F0.5)", events_detected: "Cases detected",
@@ -51,37 +53,38 @@ function detection(root, v) {
   const det = v.detection;
   const pe = v.per_event;
   const faults = pe.filter((r) => r.fault), normals = pe.filter((r) => !r.fault);
-  const k = det ? det.models.indexOf("LSTM-AE") : -1;
+  const dep = det ? (det.models.includes("NBM") ? "NBM" : "LSTM-AE") : null;
+  const k = det ? det.models.indexOf(dep) : -1;
   const med = det && k >= 0 && det.metrics.median_lead_time_h ? det.metrics.median_lead_time_h[k] : null;
   root.append(h("div", { class: "grid g4" },
-    kpi("CARE score (LSTM autoencoder)", det && k >= 0 ? fmt.n(det.metrics.CARE_score_approx[k], 2) : "–", "benchmark-style, 1 = perfect", "gauge"),
+    kpi(`CARE score (${NAME[dep] || "deployed detector"})`, det && k >= 0 ? fmt.n(det.metrics.CARE_score_approx[k], 2) : "–", "benchmark-style, 1 = perfect", "gauge"),
     kpi("Failures detected in time", `${faults.filter((r) => r.detected).length} / ${faults.length}`, "alarm before the recorded failure", "check"),
     kpi("False alarms", `${normals.filter((r) => r.detected).length} / ${normals.length}`, "healthy cases with an alarm", "alert"),
     kpi("Median warning time", fmt.h(med), "alarm → failure", "clock")));
   if (det) {
     const el = h("div", { class: "chart sm" });
     root.append(h("div", { class: "grid g-main-side" },
-      card({ title: "Detector comparison", sub: "Same data, same alarm logic; the LSTM autoencoder is the deployed model", flush: true },
-        table([{ label: "Metric", render: (r) => ROW_LABEL[r.m] || r.m }, ...det.models.map((m, j) => ({ label: m === "LSTM-AE" ? "LSTM autoencoder (deployed)" : m === "Dense-AE" ? "Dense autoencoder" : "Isolation forest", align: "r", num: true,
+      card({ title: "Detector comparison", sub: `Same data, same alarm logic; the ${NAME[dep]} is deployed (chosen by cross-validation over cases)`, flush: true },
+        table([{ label: "Metric", render: (r) => ROW_LABEL[r.m] || r.m }, ...det.models.map((m, j) => ({ label: m === dep ? `${NAME[m]} (deployed)` : NAME[m] || m, align: "r", num: true,
           render: (r) => (typeof r.vals[j] === "number" ? fmt.n(r.vals[j], r.m.includes("lead") ? 0 : 3) : r.vals[j]) }))],
         Object.entries(det.metrics).map(([m, vals]) => ({ m, vals }))), defs("detection")),
       card({ title: "CARE score by detector" }, el)));
     mount(el, base({
       grid: { left: 130, right: 46, top: 8, bottom: 24 },
       tooltip: { trigger: "item", formatter: (p) => `${p.name}: <b>${fmt.n(p.value, 3)}</b>` },
-      xAxis: axis("value", { max: 1 }), yAxis: axis("category", { data: det.models.map((m) => m.replace("-AE", " autoenc.").replace("IsolationForest", "Isolation forest")), inverse: true, splitLine: { show: false } }),
-      series: [{ type: "bar", barMaxWidth: 20, data: det.models.map((m, j) => ({ value: det.metrics.CARE_score_approx[j], itemStyle: { color: m === "LSTM-AE" ? t.s1 : t.neutral, borderRadius: [0, 4, 4, 0] } })),
+      xAxis: axis("value", { max: 1 }), yAxis: axis("category", { data: det.models.map((m) => SHORT[m] || m), inverse: true, splitLine: { show: false } }),
+      series: [{ type: "bar", barMaxWidth: 20, data: det.models.map((m, j) => ({ value: det.metrics.CARE_score_approx[j], itemStyle: { color: m === dep ? t.s1 : t.neutral, borderRadius: [0, 4, 4, 0] } })),
         label: { show: true, position: "right", color: t.ink2, fontSize: 11, formatter: (p) => fmt.n(p.value, 2) } }],
     }));
   }
-  root.append(card({ title: "Result per recorded case", sub: "Deployed detector; top sensors from SHAP attribution of the anomaly score", flush: true },
+  root.append(card({ title: "Result per recorded case", sub: "Deployed detector; top contributing sensors at the most anomalous moments of each fault window", flush: true },
     table([
       { label: "Case", render: (r) => h("b", { style: { whiteSpace: "nowrap" } }, `WT-${String(r.asset).padStart(2, "0")} · ${r.id}`) },
       { label: "Recorded", render: (r) => (r.fault ? r.description : h("span", { class: "muted" }, "no failure")) },
       { label: "Result", render: (r) => pill(r.fault ? (r.detected ? "detected" : "missed") : (r.detected ? "false alarm" : "ok")) },
       { label: "Warning time", align: "r", num: true, render: (r) => (r.fault && r.detected ? fmt.h(r.lead_h) : "–") },
       { label: "Peak criticality", align: "r", num: true, render: (r) => fmt.n(r.max_criticality) },
-      { label: "Top sensors (SHAP)", render: (r) => h("span", { class: "small ink2" }, (r.top_sensors || []).map((s) => s.replace(/^\S+ \(/, "").replace(/\)$/, "")).join(" · ") || "–") },
+      { label: "Top contributing sensors", render: (r) => h("span", { class: "small ink2" }, (r.top_sensors || []).map((s) => s.replace(/^\S+ \(/, "").replace(/\)$/, "")).join(" · ") || "–") },
     ], pe)));
 }
 

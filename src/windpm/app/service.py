@@ -93,7 +93,7 @@ class Service:
         return np.clip(rng.weibull(2.0, HORIZON) * 8.5, 0, 25)
 
     def setup(self):
-        """Raw data + trained LSTM for live inference (None if not available here)."""
+        """Raw data + trained detector for live inference (None if not available here)."""
         if self._setup is None and self._setup_error is None:
             from windpm.app.live import load_setup
             try:
@@ -130,6 +130,7 @@ class Service:
         s = self.setup()
         return clean({"farm": self.farm_id, "turbines": int(self.events.asset_id.nunique()),
                       "cases": len(self.events), "live_inference": s is not None, "live_error": self._setup_error,
+                      "detector": s.detector if s else None,
                       "llm_available": self.llm_available(),
                       "sensors": [{"id": c, "name": self.describe(c)} for c in s.meta["columns"]] if s else []})
 
@@ -204,7 +205,7 @@ class Service:
         top = np.argsort(-res.Z, axis=1)[:, :3]
         cols = res.columns
         return clean({
-            "id": e, "asset": int(ev.asset_id), "injected": res.injected,
+            "id": e, "asset": int(ev.asset_id), "injected": res.injected, "detector": self.setup().detector,
             "time": sc.time.dt.strftime("%Y-%m-%d %H:%M").tolist(), "score": sc.score.round(4).to_numpy(),
             "threshold": float(sc.threshold.iloc[0]), "criticality": crit,
             "alarm_index": int(hit[0]) if len(hit) else None,
@@ -412,6 +413,10 @@ class Service:
                  "licence": "project", "size": f"{len(wo['summary']['knowledge_base']['files'])} documents, "
                  f"{wo['summary']['knowledge_base']['chunks']} passages" if wo else "5 documents"}],
             "models": {"lstm_params": params(self.R / f"lstm_ae_farm{self.farm_id}.pt"),
+                       "nbm": ({"inputs": len(s.nbm.idx_in), "targets": len(s.nbm.idx_out), "members": len(s.nbm.models),
+                                "params_per_member": int(sum(p.numel() for p in s.nbm.models[0].parameters())),
+                                "target_names": [self.describe(c) for c in s.nbm.target_columns]}
+                               if s is not None and s.nbm is not None else None),
                        "cnn_params": params(self.R / "cnn1d_lbf.pt"),
                        "n_features": len(s.meta["columns"]) if s else None,
                        "llm": wo["summary"]["model"] if wo else None,

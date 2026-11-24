@@ -47,7 +47,10 @@ export async function render(root, _args, ctx) {
   const pe = v.per_event || [];
   const faults = pe.filter((r) => r.fault), normals = pe.filter((r) => !r.fault);
   const nDet = faults.filter((r) => r.detected).length, nFA = normals.filter((r) => r.detected).length;
-  const det = v.detection, k = det ? det.models.indexOf("LSTM-AE") : -1, kd = det ? det.models.indexOf("Dense-AE") : -1;
+  const det = v.detection, k = det ? det.models.indexOf(det.models.includes("NBM") ? "NBM" : "LSTM-AE") : -1;
+  const kl = det ? det.models.indexOf("LSTM-AE") : -1, kd = det ? det.models.indexOf("Dense-AE") : -1;
+  const nbm = m.nbm;
+  const missed = faults.filter((r) => !r.detected).map((r) => `${r.description} (case ${r.id})`);
   const dv = (row, j) => (det && j >= 0 && det.metrics[row] ? det.metrics[row][j] : null);
   const rul = v.rul, rk = rul ? rul.columns.length - 1 : 0;
   const rv = (row, j) => (rul && rul.metrics[row] ? rul.metrics[row][j] : null);
@@ -80,8 +83,8 @@ export async function render(root, _args, ctx) {
           h("span", {}, B("Technicians"), " receive the work order (turbine page)."),
           h("span", {}, B("Reliability engineers"), " check the fault type and the evidence behind every model (", LINK("Vibration diagnostics", "diagnostics"), ", ", LINK("Model validation", "validation"), ", ", LINK("Trust & safety", "trust"), ").")),
         H3("Why deep learning and generative AI"),
-        UL(h("span", {}, B("Autoencoders"), " are generative models of normal behaviour: they learn to reproduce normal data and fail to reproduce abnormal data. That needs no fault labels, which we do not have in quantity."),
-          h("span", {}, B("LSTM"), " layers read 6 hours of history across all sensors at once, so they learn relationships over time (e.g. a temperature should follow power with a delay)."),
+        UL(h("span", {}, B("Models of normal behaviour"), " (a temperature predictor, autoencoders) learn only from normal operation and flag what they cannot explain. That needs no fault labels, which we do not have in quantity."),
+          h("span", {}, B("Recurrent layers (GRU, LSTM)"), " read 6 hours of history at once, so they learn how temperatures follow the load with a delay (thermal inertia)."),
           h("span", {}, B("1D convolutions"), " learn frequency filters directly from raw vibration signals."),
           h("span", {}, B("A language model with retrieval"), " turns manual passages into a readable work order; citations and an automatic check keep it honest."))))));
 
@@ -90,10 +93,10 @@ export async function render(root, _args, ctx) {
     P("Open ", LINK("WT-10 · case 40", "turbine/40"), " in another tab and follow along. This is what happens, step by step:"),
     OL(
       h("span", {}, B("Data arrives. "), `Every 10 minutes the turbine reports its sensor averages; after preparation the model sees ${nF} features (angles become sine/cosine pairs).`),
-      h("span", {}, B("The LSTM autoencoder reconstructs "), "the last 6 hours (36 time steps). For a healthy turbine the reconstruction is close; here the generator bearing temperatures stop matching what the model expects."),
-      h("span", {}, B("Anomaly score. "), "Each sensor's error is divided by that sensor's normal error level; the three largest are averaged and smoothed over 6 hours. The score crosses the turbine's threshold."),
+      h("span", {}, B("The normal behaviour model predicts "), "every component temperature from the last 6 hours of operating conditions (wind, power, speed, load, ambient temperature). For a healthy turbine the prediction is close; here the generator bearing temperatures run hotter than the operating conditions explain."),
+      h("span", {}, B("Anomaly score. "), "Each temperature's prediction error is divided by its normal error level; the three largest are averaged and smoothed over 6 hours. The score crosses the turbine's threshold."),
       h("span", {}, B("Alarm. "), "Only when the score stays above the threshold does the criticality counter climb; at 72 (about 12 hours of sustained anomaly) an alarm is raised. Short spikes do not cause alarms."),
-      h("span", {}, B("Explanation. "), "The page lists the signals with the largest errors: for case 40 the generator bearing temperatures dominate, which points the engineer to the generator."),
+      h("span", {}, B("Explanation. "), "The page lists the temperatures that deviate most from their expected value: for case 40 the generator bearing temperatures dominate, which points the engineer to the generator."),
       h("span", {}, B("Remaining useful life. "), "From the moment of the alarm, the system estimates the time to failure from how long other alarms took to turn into failures, with a 90 % interval."),
       h("span", {}, B("Plan. "), "The optimiser compares visiting today, tomorrow, and so on, or not at all, using the failure risk from the RUL, the visit cost and the wind forecast, and schedules the visit."),
       h("span", {}, B("Work order. "), "The manual is searched for the matching procedures; the local language model writes inspection steps, actions, safety and parts, citing the passages; a check verifies it before it is shown.")),
@@ -101,7 +104,7 @@ export async function render(root, _args, ctx) {
 
   // ------------------------------------------------------------------ 3 architecture
   root.append(section("g-arch", "3. Architecture and where the code is", "Everything runs on one machine; no cloud service is needed",
-    STEPS([["SCADA data", "10-min sensor averages"], ["Preparation", "gap filling, sin/cos, per-turbine scaling"], ["LSTM autoencoder", "reconstructs normal behaviour"], ["Anomaly score", "per-sensor error vs normal level, top-3"]]),
+    STEPS([["SCADA data", "10-min sensor averages"], ["Preparation", "gap filling, sin/cos, per-turbine scaling"], ["Normal behaviour model", "temperatures predicted from operating conditions"], ["Anomaly score", "per-sensor error vs normal level, top-3"]]),
     STEPS([["Alarm", "threshold, persistence, criticality ≥ 72"], ["RUL", "alarm-gated + conformal 90 % interval"], ["Planner", "mixed-integer program, crews, wind"], ["Work order", "retrieval + local LLM + grounding check"]]),
     h("div", { class: "muted small", style: { margin: "2px 0 6px" } }, "In parallel, for drivetrains with accelerometers:"),
     STEPS([["Vibration data", "21 accelerometers"], ["Windowing", "2048 samples, split by recording"], ["1D CNN / spectral + forest", "condition class"], ["SHAP / permutation", "which channels matter"]]),
@@ -113,7 +116,8 @@ export async function render(root, _args, ctx) {
     table([{ label: "File", render: (r) => CODE(r[0]) }, { label: "What it contains", render: (r) => r[1] }], [
       ["src/windpm/data/care.py", "CARE download (only the needed farm, read directly from the Zenodo zip), cleaning, angle encoding, per-turbine scaling"],
       ["src/windpm/data/lbf.py", "LBF download (selected recordings from the Zenodo zips), .mat reading, resampling, windowing, split by recording"],
-      ["src/windpm/anomaly/lstm_ae.py", "LSTM and dense autoencoders, training with early stopping, reconstruction error"],
+      ["src/windpm/anomaly/nbm.py", "normal behaviour model (deployed detector): GRU temperature predictor, seed ensemble, contributions"],
+      ["src/windpm/anomaly/lstm_ae.py", "LSTM and dense autoencoders (comparison detectors), training with early stopping"],
       ["src/windpm/anomaly/pipeline.py", "score → normalisation → top-3 → smoothing → threshold → persistence, for every case"],
       ["src/windpm/anomaly/evaluate.py", "criticality counter and the CARE-style metrics"],
       ["src/windpm/explain/shap_explain.py", "Kernel SHAP over sensors (detector) and GradientExplainer (CNN)"],
@@ -122,7 +126,7 @@ export async function render(root, _args, ctx) {
       ["src/windpm/scheduling/milp.py, simulate.py", "MILP scheduler, realised-cost evaluation, scenarios, sensitivity"],
       ["src/windpm/rag/ (assistant, grounding, llm, evaluate, kb/)", "retrieval, prompt, local LLM, grounding check, evaluation suite, maintenance manual"],
       ["src/windpm/app/", "web app: server.py (API), service.py (logic), live.py (live pipeline), static/ (interface)"],
-      ["scripts/", "build_notebooks.py, fetch_reports.py, eval_work_orders.py, export_site.py"],
+      ["scripts/", "build_notebooks.py, fetch_reports.py, detection_study.py (detector comparison), train_nbm.py, eval_work_orders.py, export_site.py"],
     ])));
 
   // ------------------------------------------------------------------ 4 data
@@ -167,45 +171,59 @@ export async function render(root, _args, ctx) {
       P(h("span", { class: "small" }, "Values are in standard deviations from that turbine's normal mean, so 0 means \"normal\" for every sensor."))) : null));
 
   // ------------------------------------------------------------------ 6 anomaly detection
-  root.append(section("g-anomaly", "6. Anomaly detection (LSTM autoencoder)", "Notebook 01 · src/windpm/anomaly",
-    H3("Idea"),
-    P("Train a network to ", B("reproduce normal operation"), ". It compresses 6 hours of all sensors into 16 numbers and rebuilds the 6 hours from them. Trained only on normal data, it reproduces normal behaviour well and abnormal behaviour badly, so the ", B("reconstruction error"), " is the anomaly signal."),
+  const cmpRows = det ? ["NBM", "LSTM-AE", "Dense-AE", "IsolationForest"].filter((x) => det.models.includes(x)).map((x) => {
+    const j = det.models.indexOf(x);
+    return [{ NBM: "Normal behaviour model (deployed)", "LSTM-AE": "LSTM autoencoder", "Dense-AE": "Dense autoencoder", IsolationForest: "Isolation forest" }[x],
+      fmt.n(det.metrics.CARE_score_approx[j], 2), String(det.metrics.events_detected[j]), fmt.h(det.metrics.median_lead_time_h[j])];
+  }) : [];
+  root.append(section("g-anomaly", "6. Fault detection (normal behaviour model)", "Notebook 01 · src/windpm/anomaly · scripts/detection_study.py",
+    H3("How we got here"),
+    P("The first detector was an ", B("LSTM autoencoder"), " on all sensors. It caught only 5 of 12 failures. Looking at the missed ones showed why: inside their fault windows the score was above the threshold only 0-7 % of the time, often less than before the fault started, so the model barely reacted at all. Changing thresholds could not fix that."),
+    P("The reason is how an autoencoder works: it rebuilds every sensor from all the others. When a component heats up, the temperatures next to it rise too, and the model \"explains\" one hot temperature with the other hot temperatures, so the error stays small. The wind industry's standard answer is a ", B("normal behaviour model"), ": predict each temperature only from what drives it (wind, power, speed, load, ambient temperature), never from other temperatures. A component that runs hotter than its operating conditions explain then stands out."),
+    P("Both were compared with the same alarm logic, and the choice was checked with ", B("cross-validation over cases"), " (settings chosen on two thirds of the cases, scored on the other third, repeated 10 times), so the result is not tuned to the test cases:"),
+    cmpRows.length ? table([{ label: "Detector", render: (r) => h("b", {}, r[0]) }, { label: "CARE score", align: "r", num: true, render: (r) => r[1] },
+      { label: "Cases detected", render: (r) => r[2] }, { label: "Median warning", align: "r", num: true, render: (r) => r[3] }], cmpRows) : null,
+    P(h("span", { class: "small" }, "Re-tuning the alarm settings did not help on held-out cases (it mainly added false alarms), so the original settings are kept. Each of the three models in the ensemble catches 10 of 12 on its own.")),
     H3("Architecture"),
-    F(`input 36 × ${nF}  →  LSTM (64)  →  Linear 64→16  (the latent "summary")\n→  Linear 16→64, repeated 36 times  →  LSTM (64)  →  Linear 64→${nF}  →  reconstruction 36 × ${nF}\nparameters: ${m.lstm_params ? fmt.n(m.lstm_params) : "about 68,000"}`),
+    F(`inputs: ${nbm ? nbm.inputs : 15} operating conditions (wind, power, speed, load currents, ambient temperature, pitch) over the last 36 steps (6 h)
+→ GRU (64)  →  Linear 64→64 + ReLU  →  Linear 64→${nbm ? nbm.targets : 24}  =  predicted temperatures now
+${nbm ? nbm.members : 3} models trained with different seeds; their errors are averaged · parameters per model: ${nbm ? fmt.n(nbm.params_per_member) : "about 23,000"}`),
+    nbm ? P(h("span", { class: "small" }, B("Temperatures monitored: "), nbm.target_names.join(" · "))) : null,
     H3("Training"),
-    UL("One shared model for all turbines of the farm, on the normal training windows of every case.",
-      "Loss: mean squared error between input and reconstruction. Optimiser Adam, learning rate 0.001, batch 256, up to 25 epochs.",
-      "Early stopping: after each epoch the error on the held-out normal windows is checked; training stops when it has not improved for 4 epochs, and the best weights are kept."),
-    H3("From error to alarm (the scoring pipeline)"),
-    F(`1  error_s(t)   = (reconstruction − actual)² for each sensor s, at the newest step of the 6-h window ending at t
+    UL("One shared model for all turbines of the farm, on the normal training windows of every case (6-hour windows every hour, at most 1,500 per case).",
+      "Loss: mean squared error between predicted and measured temperatures. Optimiser Adam, learning rate 0.001, batch 256, up to 25 epochs.",
+      "Early stopping on the held-out normal windows (patience 4 epochs); the best weights are kept."),
+    H3("From error to alarm (the scoring pipeline, same for every detector)"),
+    F(`1  error_s(t)   = (predicted − measured)² for each temperature s at time t
 2  level_s      = 99th percentile of error_s on the turbine's held-out normal data
 3  z_s(t)       = error_s(t) / level_s                    (1 = as large as the worst 1 % of normal)
 4  score(t)     = mean of the 3 largest z_s(t), averaged over the last 6 hours
 5  threshold    = 95th percentile of the turbine's score on held-out normal data
 6  anomalous(t) = score above threshold for 6 consecutive steps (1 hour)
 7  criticality  = +1 per anomalous normal-status step, −1 otherwise (never below 0); alarm at 72`),
-    UL(h("span", {}, B("Why divide by the normal level (3)? "), "Some sensors are naturally noisy. Without this, a noisy sensor would dominate every score."),
-      h("span", {}, B("Why the top 3 (4)? "), "A fault usually shows in one or two sensors; averaging over all of them would dilute it."),
+    UL(h("span", {}, B("Why divide by the normal level (3)? "), "Some temperatures are naturally harder to predict. Without this, a noisy one would dominate every score."),
+      h("span", {}, B("Why the top 3 (4)? "), "A fault usually shows in one or two temperatures; averaging over all of them would dilute it."),
       h("span", {}, B("Why a per-turbine threshold (5)? "), "Each turbine has its own noise level; one fixed number would suit some turbines and not others."),
-      h("span", {}, B("Why persistence and criticality (6, 7)? "), "Single spikes happen all the time (gusts, start-ups). Requiring about 12 hours of sustained anomaly before an alarm removes most false alarms. 72 is the threshold used by the CARE benchmark.")),
-    H3("Compared with"),
-    UL(h("span", {}, B("Dense autoencoder"), ": the same idea on single rows (no time context), layers 64 → 16 → 64."),
+      h("span", {}, B("Why persistence and criticality (6, 7)? "), "Single spikes happen all the time (gusts, start-ups). Requiring about 12 hours of sustained anomaly before an alarm removes most false alarms. 72 is the threshold used by the CARE benchmark."),
+      h("span", {}, B("Why three seeds? "), "Neural networks trained twice give slightly different results; averaging three makes the alarms steadier.")),
+    H3("Comparison detectors"),
+    UL(h("span", {}, B("LSTM autoencoder"), `: LSTM (64) compresses 6 hours of all ${nF} features into 16 numbers, a second LSTM rebuilds them (${m.lstm_params ? fmt.n(m.lstm_params) : "about 68,000"} parameters).`),
+      h("span", {}, B("Dense autoencoder"), ": the same idea on single rows (no time context), layers 64 → 16 → 64."),
       h("span", {}, B("Isolation forest"), ": a classic anomaly detector (200 trees) on single rows.")),
     H3("How it is measured"),
     P("CARE-style score = (coverage + earliness + reliability + 2 × accuracy on normal cases) / 5, plus failures detected, false alarms and warning time. Definitions are on ", LINK("Model validation", "validation"), "."),
-    det ? RESULT(B("Result: "), `LSTM autoencoder CARE score ${fmt.n(dv("CARE_score_approx", k), 2)}; ${nDet} of ${faults.length} failures detected in time; ${nFA} of ${normals.length} normal cases with a false alarm; median warning ${fmt.h(dv("median_lead_time_h", k))}. The dense autoencoder scored ${fmt.n(dv("CARE_score_approx", kd), 2)} in this run.`) : null,
-    LIMIT(B("Limits: "), "only about half the failures are caught, and most hydraulic-group failures are missed. Retraining changes the count by one or two cases, so the LSTM and dense autoencoders are within noise of each other on 12 failures.")));
+    det ? RESULT(B("Result: "), `normal behaviour model CARE score ${fmt.n(dv("CARE_score_approx", k), 2)}; ${nDet} of ${faults.length} failures detected in time (the LSTM autoencoder caught ${kl >= 0 ? String(det.metrics.events_detected[kl]).split(" ")[0] : "5/12"}); ${nFA} of ${normals.length} normal cases with a false alarm; median warning ${fmt.h(dv("median_lead_time_h", k))}.`) : null,
+    LIMIT(B("Limits: "), `${missed.length ? `still missed: ${missed.join(", ")}. ` : ""}It watches temperatures only, so faults that do not change any temperature (some electrical or control faults) are invisible to it; there are ${nFA} false alarms among ${normals.length} normal cases. Validated on one wind farm.`)));
 
   // ------------------------------------------------------------------ 7 explanation
-  root.append(section("g-explain", "7. Explanation (which sensors caused the alarm)", "Notebook 01 · src/windpm/explain/shap_explain.py",
-    P(B("SHAP"), " (Shapley additive explanations) splits a model output fairly among its inputs. For the detector, the \"players\" are the sensors:"),
-    OL("For each recorded failure, take the 3 most anomalous moments inside its fault window and the 6-hour window ending at each.",
-      "Build many coalitions: keep some sensors as recorded and set the others to their normal value (0 after scaling).",
-      "Compute the detector's score for each coalition (about 300 per window).",
-      "Kernel SHAP estimates how much each sensor adds to the score on average; the result is one contribution per sensor (together they add up to the score). The three windows are averaged."),
-    P("The ", LINK("Model validation", "validation"), " page lists the top 3 SHAP sensors per case. On the live turbine page a faster proxy is shown: the sensors with the largest normalised error at the selected moment."),
-    P("For the vibration CNN, ", B("GradientExplainer"), " gives a contribution per input sample; summed over time it shows which accelerometer channel each condition relies on (", LINK("Vibration diagnostics", "diagnostics"), ")."),
-    LIMIT(B("Limit: "), "SHAP explains the model, not the physics. In several cases the pitch angle ranks first because the model reacts to it, even when the failure is elsewhere; the engineer still interprets the evidence.")));
+  root.append(section("g-explain", "7. Explanation (which sensors caused the alarm)", "Notebook 01 · src/windpm/anomaly/nbm.py · src/windpm/explain/shap_explain.py",
+    P("For the deployed detector the explanation is exact and simple: the score ", B("is"), " the mean of the three largest normalised errors, so each temperature's normalised error is its direct share of the score. A value of 4 means \"this temperature is off by four times its normal error\"."),
+    OL("For each recorded failure, take the 3 most anomalous moments inside its fault window.",
+      "Average each temperature's normalised error over those moments.",
+      "The largest ones are the explanation, e.g. hydraulic oil temperature or a generator bearing running hotter than expected."),
+    P("The ", LINK("Model validation", "validation"), " page lists the top 3 per case; the live turbine page shows them for whatever moment you select."),
+    P(B("SHAP"), " (Shapley additive explanations) is used where the model is a black box: for the LSTM autoencoder comparison (Kernel SHAP with sensors as players, about 300 coalitions per window) and for the vibration CNN (GradientExplainer summed over time, ", LINK("Vibration diagnostics", "diagnostics"), ")."),
+    LIMIT(B("Limit: "), "the explanation says which temperature deviates, not why; the engineer still interprets it. A cooling problem and a bearing problem can both show up as a hot generator.")));
 
   // ------------------------------------------------------------------ 8 diagnosis
   root.append(section("g-diag", "8. Vibration diagnosis (fault type)", "Notebook 02 · src/windpm/diagnosis",
@@ -270,7 +288,7 @@ P(failure before day d) = Φ((24·d − RUL median) / σ),   σ = interval width
       h("span", {}, "Sensitivity: failure cost, preventive cost and number of crews are varied one at a time (", LINK("Maintenance planner", "planner"), ").")),
     RESULT(B("Result: "), costObj ? `${costObj.result}.` : "see the planner page.",
       " On the failure-heavy CARE set, visiting every turbine is cheapest, as expected when most turbines will fail."),
-    LIMIT(B("Limits: "), "costs and wind forecast are assumed; the saving disappears when failures are very expensive or visits very cheap. The planner can only be as good as the detector: a failure without an alarm cannot be planned for.")));
+    LIMIT(B("Limits: "), "costs and wind forecast are assumed; the saving shrinks when failures are cheap or preventive visits expensive. The planner can only be as good as the detector: a failure without an alarm cannot be planned for.")));
 
   // ------------------------------------------------------------------ 11 work orders
   root.append(section("g-wo", "11. AI work orders (retrieval-augmented generation)", "Notebook 03 · src/windpm/rag",
@@ -289,7 +307,7 @@ P(failure before day d) = Φ((24·d − RUL median) / σ),   σ = interval width
   // ------------------------------------------------------------------ 12 product
   root.append(section("g-app", "12. The product", "src/windpm/app",
     UL(h("span", {}, B("Server: "), CODE("python -m windpm.app"), " starts a FastAPI server. ", CODE("service.py"), " holds all logic (fleet status, live inference, planning, work orders, validation views) and is tested directly; ", CODE("server.py"), " exposes it as a JSON API, documented at /api/docs on the server."),
-      h("span", {}, B("Live inference: "), "the turbine page re-runs the trained LSTM on the raw data (about 1-2 s); a test checks that it reproduces the notebook's results exactly."),
+      h("span", {}, B("Live inference: "), "the turbine page re-runs the trained normal behaviour models on the raw data (about 1-2 s); a test checks that it reproduces the stored results exactly."),
       h("span", {}, B("Interface: "), "a single-page app in plain HTML, CSS and JavaScript (no build step), charts with Apache ECharts bundled in the repository, light and dark themes; status is always shown with an icon and a label, never by colour alone."),
       h("span", {}, B("Online version: "), "the hosting service cannot run PyTorch or the language model, so ", CODE("scripts/export_site.py"), " pre-computes every view with the same code and the page reads those files; the single-turbine plan is computed in the browser (tested to match the optimiser). Live inference on new data, the scenario simulator and on-demand AI generation run on the server version."),
       h("span", {}, B("Replay: "), "the fleet is replayed from the recorded data; the slider sets how far into each turbine's record the system is, and only data up to that point is used.")),
@@ -308,6 +326,8 @@ P(failure before day d) = Φ((24·d − RUL median) / σ),   σ = interval width
   root.append(section("g-glossary", "14. Glossary", null,
     table([{ label: "Term", render: (r) => h("b", {}, r[0]) }, { label: "Meaning", render: (r) => r[1] }], [
       ["SCADA", "Supervisory control and data acquisition: the turbine's own monitoring system, here 10-minute averages of about 50 signals."],
+      ["Normal behaviour model", "A model trained on normal operation that predicts a signal (here: each temperature) from what drives it; a large gap between prediction and measurement means abnormal."],
+      ["Residual", "Measured minus predicted value."],
       ["Autoencoder", "A network trained to reproduce its input through a small bottleneck; it learns what normal data looks like."],
       ["LSTM", "Long short-term memory: a recurrent layer that reads sequences and remembers what matters over time."],
       ["Reconstruction error", "How far the autoencoder's output is from the actual data; large means unusual."],
@@ -346,8 +366,9 @@ P(failure before day d) = Φ((24·d − RUL median) / σ),   σ = interval width
 
   // ------------------------------------------------------------------ 16 viva
   const QA = [
-    ["Why an autoencoder instead of a classifier for SCADA?", "A classifier needs many labelled failures of every type; we have 12 failures in total. An autoencoder learns only normal behaviour, which we have plenty of, and flags anything it cannot reproduce, including fault types it has never seen."],
-    ["Why an LSTM and not just a dense autoencoder?", `The LSTM sees 6 hours of history, so it can learn relationships over time (e.g. a temperature lagging power). In this run the dense autoencoder scored a little higher (${fmt.n(dv("CARE_score_approx", kd), 2)} vs ${fmt.n(dv("CARE_score_approx", k), 2)}), but retraining moves the detected-failure count by one or two cases, so on 12 failures the two are within noise. Switching the deployed detector is a one-line change.`],
+    ["Why learn normal behaviour instead of training a fault classifier?", "A classifier needs many labelled failures of every type; we have 12 failures in total. A model of normal behaviour learns from normal operation, which we have plenty of, and flags anything it cannot explain, including fault types it has never seen."],
+    ["Why a normal behaviour model and not the LSTM autoencoder?", `The LSTM autoencoder caught only 5 of 12 failures; for most missed ones it barely reacted. An autoencoder rebuilds each sensor from all the others, so when a component heats up together with its neighbours the hot temperatures "explain" each other. The normal behaviour model predicts each temperature only from the operating conditions, so a component that runs hotter than it should stands out. It catches ${nDet} of ${faults.length} with the same alarm settings.`],
+    ["Isn't picking the best of several detectors overfitting to the test cases?", "We checked with cross-validation over cases: the choice was made on two thirds of the cases and scored on the remaining third, repeated 10 times. The normal behaviour model still caught 10 of 12 on held-out cases, the alarm settings were not re-tuned, and each of its three seeds alone catches 10 of 12."],
     ["Why divide each sensor's error by its normal level, and why the top 3?", "Sensors have very different noise. Dividing by the 99th percentile of normal error puts them on one scale, so a noisy sensor cannot dominate. A fault usually shows in a few sensors, so averaging the 3 largest keeps it visible instead of diluting it."],
     ["What is the criticality counter and why 72?", "It adds 1 for every 10-minute step that is anomalous and subtracts 1 otherwise, never going below 0. An alarm needs about 12 hours of mostly anomalous behaviour, which removes short spikes. 72 is the value the CARE benchmark uses."],
     ["How do you know the results are not overfitted?", "Thresholds and normal error levels come from held-out normal data; the detector never sees the prediction periods during training. The CNN is tested on recordings it never saw and picks its epoch on separate validation recordings. RUL is evaluated leave-one-out. Live inference reproduces the stored results exactly (automated test)."],
@@ -355,13 +376,13 @@ P(failure before day d) = Φ((24·d − RUL median) / σ),   σ = interval width
     ["Why are healthy recordings classified as bearing damage?", "There are few healthy recordings, and a healthy drivetrain and one with a small outer-race defect can look similar in raw vibration, so the CNN learned features that do not separate them well (we have not yet verified the exact cause). The envelope-spectrum features target bearing defects specifically; more healthy recordings would help most."],
     ["Why not a deep learning model for RUL?", "There are too few failures: a deep RUL model trained on fewer than 12 examples would memorise them. The alarm-gated estimate uses what we can measure reliably (how long alarms take to become failures) and attaches a conformal interval."],
     ["The 90 % interval covers only part of the failures. Is that wrong?", "The coverage guarantee holds when there are enough comparable past cases; with only a handful of detected failures the interval is under-calibrated. We report this openly; more failures would fix it."],
-    ["Why is the optimised plan only slightly cheaper?", "Because only about half the failures raise an alarm, and a failure without an alarm cannot be planned for, whatever the optimiser does. On the failure-heavy CARE set, visiting everything is cheapest because most turbines fail; on a realistic fleet the optimiser wins at base costs."],
+    ["When does the optimised plan save money, and when not?", "It saves money by visiting alarmed turbines just in time and leaving healthy ones alone, so it depends on the detector: with the normal behaviour model catching 10 of 12 failures it is about 13 % cheaper than the best standard policy on a realistic fleet (6 % with the old detector). The saving shrinks when failures are cheap or visits expensive (see the sensitivity analysis), and on the failure-heavy CARE case set visiting every turbine is cheapest because most of them fail."],
     ["How do you stop the language model from hallucinating?", "Facts are written by code; the model only gets numbered manual passages and must cite one on every line; an automatic check rejects text with unsupported lines, invalid citations, invented numbers or no safety section; rejected text is replaced by the manual passages; and if nothing relevant is found, the model is not called."],
     ["Only a quarter of the AI texts pass. Is the AI useful?", "The check is strict on purpose: nothing unverified reaches a technician. The accepted texts are readable, cited procedures; the rest fall back to the manual. The evaluation also showed that one worked example in the prompt raised acceptance from 0 % to the current level. A larger model is the next step."],
     ["Why a local model instead of ChatGPT or another API?", "Operational data stays on site (privacy and security), it works without internet or an API key, there is no cost per request, and greedy decoding makes it reproducible. The model is licensed Apache-2.0."],
-    ["What did you test for robustness?", "Retraining variation, live reproduction of the stored results, sensor-drift injection (a drift on a healthy turbine raises an alarm and is blamed on the right sensor), cost sensitivity of the planner, LLM determinism, and a prompt-injection test case."],
+    ["What did you test for robustness?", "Seed variation (each of the three detector models alone catches 10 of 12), cross-validated detector choice, live reproduction of the stored results, sensor-drift injection (a drift on a healthy turbine raises an alarm and is blamed on the right sensor), cost sensitivity of the planner, LLM determinism, and a prompt-injection test case."],
     ["Why does the online version not run the models?", "The hosting service limits server functions to about 250 MB; PyTorch alone is about 600 MB and the language model 3 GB. The online version shows pre-computed results of the same code; the server version runs everything live."],
-    ["What would you do next?", "Run farms B and C for more failures; try a larger language model on a GPU; use the envelope-spectrum features to fix the healthy class; and combine both autoencoders once more failures allow a fair choice."],
+    ["What would you do next?", "Run farms B and C for more failures; add non-temperature signals (e.g. pitch and hydraulic pressure where available) to the normal behaviour model; try a larger language model on a GPU; and confirm the spectral vibration model with the clean GPU run."],
   ];
   root.append(section("g-viva", "16. Viva practice", "Questions examiners are likely to ask, with short answers based on our results",
     h("div", { class: "qa" }, QA.map(([q, ans]) => h("details", {}, h("summary", {}, q), h("div", { class: "a" }, ans))))));

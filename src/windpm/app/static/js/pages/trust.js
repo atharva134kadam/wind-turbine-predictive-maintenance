@@ -44,9 +44,10 @@ export async function render(root, _args, ctx) {
       card({ title: "Most frequent diagnosis errors", sub: f.diagnosis_confusions.length ? `Best vibration model: ${f.diagnosis_confusions[0].model}` : "", flush: true }, conf),
       card({ title: "AI work orders: rejected outputs", sub: "Rejected text is never shown as an instruction; the manual passages are shown instead", flush: true }, rej),
       card({ title: "Robustness checks" }, h("ul", { class: "prose", style: { margin: 0, paddingLeft: "18px" } },
-        h("li", {}, h("b", {}, "Retraining variation: "), "detected failures varied between 5 and 8 of 12 across retrains of the two autoencoder detectors, so differences of one or two cases are within noise."),
+        h("li", {}, h("b", {}, "Retraining variation: "), "the deployed detector is an average of 3 normal behaviour models trained with different seeds; each one alone catches 10 of 12 failures, so the result does not hinge on one lucky training run. The autoencoders varied between 5 and 8 of 12 across retrains."),
         h("li", {}, h("b", {}, "Live reproduction: "), "live inference on the raw data reproduces the stored validation results exactly (automated test)."),
         h("li", {}, h("b", {}, "Sensor-drift injection: "), "the scenario simulator on any turbine page adds a drift to one sensor; a +6σ drift on a generator-bearing temperature of a healthy turbine raises an alarm and is attributed to that sensor (automated test)."),
+        h("li", {}, h("b", {}, "Detector choice: "), "the deployed detector was chosen with cross-validation over cases (settings chosen on two thirds of the cases, scored on the rest); re-tuning the alarm settings did not help, so the original settings are kept."),
         h("li", {}, h("b", {}, "Cost assumptions: "), h("a", { href: "#/planner" }, "planner sensitivity"), " shows the optimised plan stays cheapest at base costs but its advantage disappears at extreme cost ratios."),
         h("li", {}, h("b", {}, "AI consistency: "), "deterministic decoding; the same input always gives the same work order.")))));
 

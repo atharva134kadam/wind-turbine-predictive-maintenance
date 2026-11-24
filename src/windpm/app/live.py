@@ -1,7 +1,8 @@
 """Live end-to-end pipeline (no precomputed scores), used by the web app.
 
-raw CARE SCADA rows -> cleaning + per-turbine scaling -> LSTM autoencoder (trained weights from
-notebook 01) -> normalised per-sensor error -> anomaly score, threshold, persistence -> CARE
+raw CARE SCADA rows -> cleaning + per-turbine scaling -> detector (the normal behaviour model ensemble
+from notebook 01 / scripts/train_nbm.py; the LSTM autoencoder if no NBM is saved) -> normalised per-sensor
+error -> anomaly score, threshold, persistence -> CARE
 criticality alarm -> alarm-gated RUL with 90 % interval -> maintenance day from the MILP ->
 retrieval-augmented work order. Every step is timed.
 
@@ -29,9 +30,14 @@ PERCENTILE, PERSIST, SMOOTH, TOP_K, CRIT_THRESHOLD = 95, 6, 36, 3, 72
 @dataclass
 class Setup:
     farm: CareFarm
-    model: object
+    model: object                              # LSTM autoencoder (defines the prepared columns)
     meta: dict
     raw_columns: list[str]
+    nbm: object = None                         # NBMEnsemble, the deployed detector when present
+
+    @property
+    def detector(self) -> str:
+        return "normal behaviour model" if self.nbm is not None else "LSTM autoencoder"
 
 
 def load_setup(care_dir: str | Path, model_path: str | Path, farm_id: str = "A") -> Setup:
@@ -46,7 +52,14 @@ def load_setup(care_dir: str | Path, model_path: str | Path, farm_id: str = "A")
         base = c[:-4] if c.endswith(("_sin", "_cos")) and farm.is_angle(c[:-4]) else c
         if base not in raw:
             raw.append(base)
-    return Setup(farm, model, meta, raw)
+    nbm = None
+    nbm_path = Path(model_path).with_name(f"nbm_farm{farm_id}.pt")
+    if nbm_path.exists():
+        from windpm.anomaly.nbm import NBMEnsemble
+        nbm = NBMEnsemble.load(nbm_path)
+        if nbm.columns != meta["columns"]:
+            raise ValueError("NBM was trained on different columns than the LSTM autoencoder")
+    return Setup(farm, model, meta, raw, nbm)
 
 
 @dataclass
@@ -83,15 +96,18 @@ def score_event(setup: Setup, event_id: int, fault: tuple[str, float, float] | N
         injected = f"{col}: drift to {mag:+.1f} std from {start:.0%} of the period"
     t = time.time()
     W = setup.meta["window"]
-    Ev = score_series(setup.model, val_part(p), W, per_feature=True)[W:]
-    Et = score_series(setup.model, p.X_test, W, per_feature=True)
-    tm["2 LSTM autoencoder inference"] = time.time() - t
+    if setup.nbm is not None:                  # deployed detector: temperatures vs operating conditions
+        Ev, Et, cols = setup.nbm.errors(val_part(p))[W:], setup.nbm.errors(p.X_test), setup.nbm.target_columns
+    else:
+        Ev = score_series(setup.model, val_part(p), W, per_feature=True)[W:]
+        Et, cols = score_series(setup.model, p.X_test, W, per_feature=True), p.columns
+    tm[f"2 {setup.detector} inference"] = time.time() - t
     t = time.time()
     _, _, sc, refs = run_events({event_id: p}, None, warmup=W, percentile=PERCENTILE, persist=PERSIST,
                                 smooth=SMOOTH, top_k=TOP_K, crit_threshold=CRIT_THRESHOLD,
                                 cache={event_id: (Ev, Et)})
     tm["3 scoring + threshold"] = time.time() - t
-    return LiveResult(event_id, sc.reset_index(drop=True), Et / refs[event_id], p.columns, tm, injected)
+    return LiveResult(event_id, sc.reset_index(drop=True), Et / refs[event_id], cols, tm, injected)
 
 
 def decision_at(res: LiveResult, i: int, other_leads_h: np.ndarray, alpha: float = 0.10) -> dict:
